@@ -79,6 +79,7 @@ final class AppModel {
 
     func startRecording(_ options: RecordingOptions) async {
         lastError = nil
+        guard !isRecording else { return }
         if !PermissionCenter.screenRecordingGranted() {
             PermissionCenter.requestScreenRecording()
             showRecorder = false
@@ -254,6 +255,7 @@ final class AppModel {
     func setSelectedSpeed(_ speed: Double) {
         guard let selectedClipID else { return }
         document.timeline.setSpeed(clipID: selectedClipID, speed: speed)
+        playhead = min(playhead, document.timeline.outputDuration)
     }
 
     func addManualZoom() {

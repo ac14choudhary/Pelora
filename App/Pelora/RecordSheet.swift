@@ -30,17 +30,29 @@ struct RecordSheet: View {
             .pickerStyle(.segmented)
 
             if mode == .display {
-                Picker("Display", selection: $displayID) {
-                    ForEach(model.displays, id: \.displayID) { display in
-                        Text("Display \(display.displayID)").tag(display.displayID)
+                if model.displays.isEmpty {
+                    Text("No display is available yet. Allow Screen Recording, then open this sheet again.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(PeloraTheme.mute)
+                } else {
+                    Picker("Display", selection: $displayID) {
+                        ForEach(model.displays, id: \.displayID) { display in
+                            Text("Display \(display.displayID)").tag(display.displayID)
+                        }
                     }
                 }
             }
 
             if mode == .window {
-                Picker("Window", selection: $windowID) {
-                    ForEach(model.windows, id: \.windowID) { window in
-                        Text(window.title ?? "Window").tag(window.windowID)
+                if model.windows.isEmpty {
+                    Text("No window is available yet. Allow Screen Recording, then open this sheet again.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(PeloraTheme.mute)
+                } else {
+                    Picker("Window", selection: $windowID) {
+                        ForEach(model.windows, id: \.windowID) { window in
+                            Text(window.title ?? "Window").tag(window.windowID)
+                        }
                     }
                 }
             }

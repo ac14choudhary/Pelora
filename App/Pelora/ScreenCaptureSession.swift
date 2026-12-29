@@ -121,7 +121,7 @@ final class ScreenCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
             guard isCompleteFrame(sampleBuffer) else { return }
             writer?.appendVideo(sampleBuffer, at: clock.now())
         case .audio:
-            writer?.appendAudio(sampleBuffer)
+            writer?.appendAudio(sampleBuffer, at: clock.now())
         default:
             break
         }

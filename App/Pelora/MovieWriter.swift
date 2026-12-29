@@ -82,16 +82,17 @@ final class MovieWriter: @unchecked Sendable {
         wroteVideo = true
     }
 
-    func appendAudio(_ sample: CMSampleBuffer) {
+    func appendAudio(_ sample: CMSampleBuffer, at seconds: Double) {
         lock.lock()
         defer { lock.unlock() }
         guard let audioInput else { return }
         startIfNeeded()
         guard audioInput.isReadyForMoreMediaData else { return }
-        let duration = CMSampleBufferGetDuration(sample)
+        let duration = Self.audioDuration(sample)
+        let stamped = CMTime(seconds: max(seconds, audioTime.seconds), preferredTimescale: 600)
         var timing = CMSampleTimingInfo(
             duration: duration,
-            presentationTimeStamp: audioTime,
+            presentationTimeStamp: stamped,
             decodeTimeStamp: .invalid
         )
         var retimed: CMSampleBuffer?
@@ -105,9 +106,18 @@ final class MovieWriter: @unchecked Sendable {
         if let retimed {
             audioInput.append(retimed)
             if duration.isValid && duration.seconds > 0 {
-                audioTime = CMTimeAdd(audioTime, duration)
+                audioTime = CMTimeAdd(stamped, duration)
             }
         }
+    }
+
+    private static func audioDuration(_ sample: CMSampleBuffer) -> CMTime {
+        let duration = CMSampleBufferGetDuration(sample)
+        if duration.isValid && duration.seconds > 0 {
+            return duration
+        }
+        let count = CMSampleBufferGetNumSamples(sample)
+        return CMTime(value: CMTimeValue(max(count, 1)), timescale: 48_000)
     }
 
     /// Holds the last picture through the end of the take when the screen was still.

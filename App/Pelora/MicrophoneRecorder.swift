@@ -96,10 +96,11 @@ final class MicrophoneRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDe
             started = true
         }
         guard input.isReadyForMoreMediaData else { return }
-        let duration = CMSampleBufferGetDuration(sampleBuffer)
+        let duration = Self.audioDuration(sampleBuffer)
+        let stamped = CMTime(seconds: max(clock.now(), audioTime.seconds), preferredTimescale: 600)
         var timing = CMSampleTimingInfo(
             duration: duration,
-            presentationTimeStamp: audioTime,
+            presentationTimeStamp: stamped,
             decodeTimeStamp: .invalid
         )
         var retimed: CMSampleBuffer?
@@ -113,8 +114,17 @@ final class MicrophoneRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDe
         if let retimed {
             input.append(retimed)
             if duration.isValid && duration.seconds > 0 {
-                audioTime = CMTimeAdd(audioTime, duration)
+                audioTime = CMTimeAdd(stamped, duration)
             }
         }
+    }
+
+    private static func audioDuration(_ sampleBuffer: CMSampleBuffer) -> CMTime {
+        let duration = CMSampleBufferGetDuration(sampleBuffer)
+        if duration.isValid && duration.seconds > 0 {
+            return duration
+        }
+        let count = CMSampleBufferGetNumSamples(sampleBuffer)
+        return CMTime(value: CMTimeValue(max(count, 1)), timescale: 48_000)
     }
 }
