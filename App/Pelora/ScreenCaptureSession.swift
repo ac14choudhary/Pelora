@@ -1,0 +1,140 @@
+import AVFoundation
+import CoreMedia
+import Foundation
+import ScreenCaptureKit
+
+enum CaptureTarget: Equatable {
+    case display(CGDirectDisplayID)
+    case window(CGWindowID)
+    case area(displayID: CGDirectDisplayID, rect: CGRect)
+}
+
+struct CaptureGeometry {
+    var origin: CGPoint
+    var size: CGSize
+    var pixelWidth: Int
+    var pixelHeight: Int
+}
+
+final class ScreenCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
+    private let queue = DispatchQueue(label: "pelora.screen")
+    private var stream: SCStream?
+    private var writer: MovieWriter?
+    private var clock: RecordingClock?
+    private(set) var geometry = CaptureGeometry(origin: .zero, size: CGSize(width: 1, height: 1), pixelWidth: 1920, pixelHeight: 1080)
+
+    func start(
+        target: CaptureTarget,
+        screenURL: URL,
+        systemAudioURL: URL?,
+        clock: RecordingClock,
+        fps: Int
+    ) async throws {
+        self.clock = clock
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let filter: SCContentFilter
+        var sourceRect: CGRect?
+        var pointSize = CGSize(width: 1920, height: 1080)
+        var origin = CGPoint.zero
+
+        let ownWindows = content.windows.filter {
+            $0.owningApplication?.bundleIdentifier == Bundle.main.bundleIdentifier
+        }
+
+        switch target {
+        case .display(let id):
+            guard let display = content.displays.first(where: { $0.displayID == id }) ?? content.displays.first else {
+                throw RecorderError.noDisplay
+            }
+            filter = SCContentFilter(display: display, excludingWindows: ownWindows)
+            pointSize = CGSize(width: display.width, height: display.height)
+            origin = display.frame.origin
+        case .window(let id):
+            guard let window = content.windows.first(where: { $0.windowID == id }) else {
+                throw RecorderError.noDisplay
+            }
+            filter = SCContentFilter(desktopIndependentWindow: window)
+            pointSize = window.frame.size
+            origin = window.frame.origin
+        case .area(let displayID, let rect):
+            guard let display = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first else {
+                throw RecorderError.noDisplay
+            }
+            filter = SCContentFilter(display: display, excludingWindows: ownWindows)
+            sourceRect = rect
+            pointSize = rect.size
+            origin = CGPoint(x: display.frame.origin.x + rect.origin.x, y: display.frame.origin.y + rect.origin.y)
+        }
+
+        let scale = max(CGFloat(filter.pointPixelScale), 1)
+        let pixelWidth = max(Int((pointSize.width * scale).rounded()), 2) & ~1
+        let pixelHeight = max(Int((pointSize.height * scale).rounded()), 2) & ~1
+        geometry = CaptureGeometry(origin: origin, size: pointSize, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
+
+        let configuration = SCStreamConfiguration()
+        configuration.width = pixelWidth
+        configuration.height = pixelHeight
+        configuration.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
+        configuration.queueDepth = 6
+        configuration.showsCursor = false
+        configuration.pixelFormat = kCVPixelFormatType_32BGRA
+        configuration.capturesAudio = systemAudioURL != nil
+        configuration.sampleRate = 48_000
+        configuration.channelCount = 2
+        configuration.excludesCurrentProcessAudio = true
+        if let sourceRect {
+            configuration.sourceRect = sourceRect
+        }
+
+        writer = try MovieWriter(
+            url: screenURL,
+            width: pixelWidth,
+            height: pixelHeight,
+            fps: fps,
+            includeAudio: systemAudioURL != nil
+        )
+
+        let stream = SCStream(filter: filter, configuration: configuration, delegate: self)
+        try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
+        if systemAudioURL != nil {
+            try stream.addStreamOutput(self, type: .audio, sampleHandlerQueue: queue)
+        }
+        self.stream = stream
+        try await stream.startCapture()
+    }
+
+    func stop() async {
+        try? await stream?.stopCapture()
+        stream = nil
+        await writer?.finish(at: clock?.now() ?? 0)
+    }
+
+    var recordedDuration: Double {
+        writer?.duration ?? 0
+    }
+
+    func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
+        guard let clock, !clock.isPaused else { return }
+        guard sampleBuffer.isValid else { return }
+        switch type {
+        case .screen:
+            guard isCompleteFrame(sampleBuffer) else { return }
+            writer?.appendVideo(sampleBuffer, at: clock.now())
+        case .audio:
+            writer?.appendAudio(sampleBuffer)
+        default:
+            break
+        }
+    }
+
+    private func isCompleteFrame(_ sampleBuffer: CMSampleBuffer) -> Bool {
+        guard
+            let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+            let raw = attachments.first?[.status] as? Int,
+            let status = SCFrameStatus(rawValue: raw)
+        else {
+            return true
+        }
+        return status == .complete
+    }
+}

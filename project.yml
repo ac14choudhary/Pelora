@@ -1,0 +1,38 @@
+name: Pelora
+options:
+  bundleIdPrefix: app.pelora
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: targeted
+    MACOSX_DEPLOYMENT_TARGET: "14.0"
+    ENABLE_HARDENED_RUNTIME: YES
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+packages:
+  PeloraCore:
+    path: .
+targets:
+  Pelora:
+    type: application
+    platform: macOS
+    sources:
+      - path: App/Pelora
+      - path: App/Assets.xcassets
+    dependencies:
+      - package: PeloraCore
+        product: PeloraCore
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: app.pelora.studio
+        PRODUCT_NAME: Pelora
+        INFOPLIST_FILE: App/Info.plist
+        CODE_SIGN_ENTITLEMENTS: App/Pelora.entitlements
+        GENERATE_INFOPLIST_FILE: NO
+        COMBINE_HIDPI_IMAGES: YES
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        LD_RUNPATH_SEARCH_PATHS: "$(inherited) @executable_path/../Frameworks"
+        ENABLE_APP_SANDBOX: NO
