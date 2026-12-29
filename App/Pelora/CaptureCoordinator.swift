@@ -68,12 +68,7 @@ final class CaptureCoordinator {
                 fps: options.fps
             )
 
-            let geometry = screen.geometry
-            cursor.start(
-                clock: clock,
-                origin: geometry.origin,
-                size: geometry.size
-            )
+            cursor.start(clock: clock, geometry: screen.geometryBox)
 
             if options.camera {
                 try camera.start(to: directory.appendingPathComponent("camera.mov"), clock: clock)

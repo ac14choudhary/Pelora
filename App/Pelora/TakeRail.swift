@@ -47,8 +47,8 @@ struct TakeRail: View {
         let selected = model.selectedClipID == clip.id
         return Button {
             model.selectedClipID = clip.id
-            if let start = model.document.timeline.outputTime(takeID: clip.takeID, sourceTime: clip.sourceStart) {
-                model.playhead = start
+            if let index = model.document.timeline.clips.firstIndex(where: { $0.id == clip.id }) {
+                model.playhead = model.document.timeline.outputStart(ofClipAt: index)
             }
         } label: {
             VStack(alignment: .leading, spacing: 6) {

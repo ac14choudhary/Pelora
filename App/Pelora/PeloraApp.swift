@@ -21,7 +21,15 @@ struct PeloraApp: App {
             CommandGroup(replacing: .newItem) {
                 Button("Open Film…") { model.openProject() }
                     .keyboardShortcut("o")
-                Button("Save Film") { try? model.save() }
+                Button("Save Film") {
+                    do {
+                        try model.save()
+                        model.statusMessage = "Film saved."
+                        model.lastError = nil
+                    } catch {
+                        model.lastError = error.localizedDescription
+                    }
+                }
                     .keyboardShortcut("s")
             }
         }

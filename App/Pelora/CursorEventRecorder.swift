@@ -13,19 +13,17 @@ final class CursorEventRecorder: @unchecked Sendable {
     private var tap: CFMachPort?
     private var runLoopSource: CFRunLoopSource?
     private var clock: RecordingClock?
-    private var captureOrigin = CGPoint.zero
-    private var captureSize = CGSize(width: 1, height: 1)
+    private var geometry: CaptureGeometryBox?
     private var leftDown = false
     private var rightDown = false
 
-    func start(clock: RecordingClock, origin: CGPoint, size: CGSize) {
+    func start(clock: RecordingClock, geometry: CaptureGeometryBox) {
         lock.lock()
         samples = []
         clicks = []
         keys = []
         self.clock = clock
-        captureOrigin = origin
-        captureSize = CGSize(width: max(size.width, 1), height: max(size.height, 1))
+        self.geometry = geometry
         leftDown = false
         rightDown = false
         lock.unlock()
@@ -164,10 +162,16 @@ final class CursorEventRecorder: @unchecked Sendable {
     }
 
     private func normalized(_ location: CGPoint) -> Vec2 {
-        CaptureMapping.normalizedPointer(
+        let geometry = geometry?.current ?? CaptureGeometry(
+            origin: .zero,
+            size: CGSize(width: 1, height: 1),
+            pixelWidth: 2,
+            pixelHeight: 2
+        )
+        return CaptureMapping.normalizedPointer(
             location: Vec2(x: location.x, y: location.y),
-            captureOrigin: Vec2(x: captureOrigin.x, y: captureOrigin.y),
-            captureSize: Size2(width: captureSize.width, height: captureSize.height)
+            captureOrigin: Vec2(x: geometry.origin.x, y: geometry.origin.y),
+            captureSize: Size2(width: geometry.size.width, height: geometry.size.height)
         )
     }
 

@@ -15,8 +15,10 @@ final class MediaSampler {
     private func makeGenerator(_ url: URL) -> AVAssetImageGenerator {
         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
         generator.appliesPreferredTrackTransform = true
-        generator.requestedTimeToleranceBefore = CMTime(seconds: 0.02, preferredTimescale: 600)
-        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.02, preferredTimescale: 600)
+        // Nearest-frame lookup. A 20 ms window misses frames on 24 fps sources
+        // and also misses the first picture when capture starts after the clock.
+        generator.requestedTimeToleranceBefore = .positiveInfinity
+        generator.requestedTimeToleranceAfter = .positiveInfinity
         return generator
     }
 }

@@ -1,46 +1,78 @@
 import AppKit
 import Carbon
 
+/// Global shortcuts that keep working while another app is frontmost.
+/// Carbon hot keys do not need Accessibility; the pointer track still does.
 @MainActor
 final class HotkeyCenter {
-    private var monitor: Any?
-    private var localMonitor: Any?
+    private var recordHotKey: EventHotKeyRef?
+    private var pauseHotKey: EventHotKeyRef?
+    private var handler: EventHandlerRef?
     var onToggleRecord: (() -> Void)?
     var onPause: (() -> Void)?
 
     func start() {
         stop()
-        monitor = NSEvent.addGlobalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            let keyCode = event.keyCode
-            let flags = event.modifierFlags
-            Task { @MainActor in
-                self?.handle(keyCode: keyCode, flags: flags)
-            }
-        }
-        localMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-            self?.handle(keyCode: event.keyCode, flags: event.modifierFlags)
-            return event
-        }
+        var eventType = EventTypeSpec(
+            eventClass: OSType(kEventClassKeyboard),
+            eventKind: UInt32(kEventHotKeyPressed)
+        )
+        let pointer = Unmanaged.passUnretained(self).toOpaque()
+        InstallEventHandler(
+            GetApplicationEventTarget(),
+            { _, event, userData -> OSStatus in
+                guard let event, let userData else { return noErr }
+                var hotKeyID = EventHotKeyID()
+                let status = GetEventParameter(
+                    event,
+                    EventParamName(kEventParamDirectObject),
+                    EventParamType(typeEventHotKeyID),
+                    nil,
+                    MemoryLayout<EventHotKeyID>.size,
+                    nil,
+                    &hotKeyID
+                )
+                guard status == noErr else { return status }
+                let center = Unmanaged<HotkeyCenter>.fromOpaque(userData).takeUnretainedValue()
+                let identifier = hotKeyID.id
+                Task { @MainActor in
+                    center.handle(identifier)
+                }
+                return noErr
+            },
+            1,
+            &eventType,
+            pointer,
+            &handler
+        )
+
+        let modifiers = UInt32(controlKey | optionKey | cmdKey)
+        let signature = OSType(0x50454C52) // PELR
+        let recordID = EventHotKeyID(signature: signature, id: 1)
+        let pauseID = EventHotKeyID(signature: signature, id: 2)
+        RegisterEventHotKey(UInt32(kVK_ANSI_R), modifiers, recordID, GetApplicationEventTarget(), 0, &recordHotKey)
+        RegisterEventHotKey(UInt32(kVK_ANSI_P), modifiers, pauseID, GetApplicationEventTarget(), 0, &pauseHotKey)
     }
 
     func stop() {
-        if let monitor {
-            NSEvent.removeMonitor(monitor)
+        if let recordHotKey {
+            UnregisterEventHotKey(recordHotKey)
         }
-        if let localMonitor {
-            NSEvent.removeMonitor(localMonitor)
+        if let pauseHotKey {
+            UnregisterEventHotKey(pauseHotKey)
         }
-        monitor = nil
-        localMonitor = nil
+        if let handler {
+            RemoveEventHandler(handler)
+        }
+        recordHotKey = nil
+        pauseHotKey = nil
+        handler = nil
     }
 
-    private func handle(keyCode: UInt16, flags: NSEvent.ModifierFlags) {
-        let flags = flags.intersection(.deviceIndependentFlagsMask)
-        let chord: NSEvent.ModifierFlags = [.command, .option, .control]
-        guard flags.contains(chord) else { return }
-        if keyCode == 15 { // R
+    private func handle(_ identifier: UInt32) {
+        if identifier == 1 {
             onToggleRecord?()
-        } else if keyCode == 35 { // P
+        } else if identifier == 2 {
             onPause?()
         }
     }

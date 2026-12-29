@@ -55,7 +55,15 @@ struct RootView: View {
             } else {
                 Button("Open") { model.openProject() }
                     .accessibilityLabel("Open")
-                Button("Save") { try? model.save() }
+                Button("Save") {
+                    do {
+                        try model.save()
+                        model.statusMessage = "Film saved."
+                        model.lastError = nil
+                    } catch {
+                        model.lastError = error.localizedDescription
+                    }
+                }
                     .disabled(model.document.takes.isEmpty)
                     .accessibilityLabel("Save")
                 Button("New Take") { model.showRecorder = true }
@@ -93,13 +101,15 @@ struct RootView: View {
 }
 
 struct PeloraPrimaryButton: ButtonStyle {
+    @Environment(\.isEnabled) private var isEnabled
+
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.system(size: 13, weight: .semibold))
             .padding(.horizontal, 14)
             .padding(.vertical, 8)
-            .background(PeloraTheme.lagoon.opacity(configuration.isPressed ? 0.82 : 1))
-            .foregroundStyle(.white)
+            .background(PeloraTheme.lagoon.opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.38))
+            .foregroundStyle(.white.opacity(isEnabled ? 1 : 0.8))
             .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }

@@ -44,16 +44,18 @@ public enum CaptionEditor {
         var lines: [String] = []
         var index = 1
         for cue in cues.sorted(by: { $0.sourceStart < $1.sourceStart }) {
-            guard
-                let start = timeline.outputTime(takeID: cue.takeID, sourceTime: cue.sourceStart),
-                let end = timeline.outputTime(takeID: cue.takeID, sourceTime: cue.sourceEnd),
-                end > start
-            else { continue }
-            lines.append("\(index)")
-            lines.append("\(stamp(start)) --> \(stamp(end))")
-            lines.append(cue.text)
-            lines.append("")
-            index += 1
+            let spans = timeline.outputSpans(
+                takeID: cue.takeID,
+                sourceStart: cue.sourceStart,
+                sourceEnd: cue.sourceEnd
+            )
+            for span in spans where span.end > span.start {
+                lines.append("\(index)")
+                lines.append("\(stamp(span.start)) --> \(stamp(span.end))")
+                lines.append(cue.text)
+                lines.append("")
+                index += 1
+            }
         }
         return lines.joined(separator: "\n")
     }

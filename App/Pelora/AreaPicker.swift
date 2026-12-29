@@ -3,11 +3,15 @@ import PeloraCore
 
 @MainActor
 enum AreaPicker {
+    private static var active: AreaPickerController?
+
     static func pick() async -> (displayID: CGDirectDisplayID, rect: CGRect)? {
         await withCheckedContinuation { continuation in
             let controller = AreaPickerController { result in
+                active = nil
                 continuation.resume(returning: result)
             }
+            active = controller
             controller.begin()
         }
     }

@@ -70,6 +70,7 @@ struct RecordSheet: View {
                 }
                 .buttonStyle(PeloraPrimaryButton())
                 .keyboardShortcut(.defaultAction)
+                .disabled(!canStart)
             }
         }
         .padding(24)
@@ -83,6 +84,17 @@ struct RecordSheet: View {
             if let first = model.windows.first {
                 windowID = first.windowID
             }
+        }
+    }
+
+    private var canStart: Bool {
+        switch mode {
+        case .display:
+            return model.displays.contains { $0.displayID == displayID }
+        case .window:
+            return model.windows.contains { $0.windowID == windowID }
+        case .area:
+            return true
         }
     }
 

@@ -90,11 +90,20 @@ final class AppModel {
             PermissionCenter.requestAccessibility()
             statusMessage = "Allow Accessibility so pointer motion can be stored separately from the picture."
         }
+        var options = options
         if options.microphone {
-            _ = await PermissionCenter.requestMicrophone()
+            let granted = await PermissionCenter.requestMicrophone()
+            if !granted {
+                options.microphone = false
+                statusMessage = "Microphone permission was not granted. The take continues without narration."
+            }
         }
         if options.camera {
-            _ = await PermissionCenter.requestCamera()
+            let granted = await PermissionCenter.requestCamera()
+            if !granted {
+                options.camera = false
+                statusMessage = "Camera permission was not granted. The take continues without the camera."
+            }
         }
         do {
             let project = try ensureProject()
@@ -280,7 +289,8 @@ final class AppModel {
     }
 
     func generateCaptions() async {
-        guard let take = document.takes.last else { return }
+        let take = selectedClip.flatMap { document.take(id: $0.takeID) } ?? document.takes.last
+        guard let take else { return }
         let project = projectURL
         let audioName = take.microphoneFile ?? take.screenFile
         guard let project else { return }

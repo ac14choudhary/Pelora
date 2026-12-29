@@ -144,7 +144,7 @@ struct InspectorPane: View {
     private func speedBinding(_ clip: Clip) -> Binding<Double> {
         Binding(
             get: { model.document.timeline.clips.first { $0.id == clip.id }?.speed ?? 1 },
-            set: { model.document.timeline.setSpeed(clipID: clip.id, speed: $0) }
+            set: { model.setSelectedSpeed($0) }
         )
     }
 

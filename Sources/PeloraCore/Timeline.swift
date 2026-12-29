@@ -79,6 +79,18 @@ public struct LocatedMoment: Equatable, Sendable {
     public var localOutputTime: Double
 }
 
+public struct OutputSpan: Equatable, Sendable {
+    public var start: Double
+    public var end: Double
+
+    public init(start: Double, end: Double) {
+        self.start = start
+        self.end = end
+    }
+
+    public var duration: Double { max(0, end - start) }
+}
+
 public struct Timeline: Equatable, Sendable, Codable {
     public var clips: [Clip]
 
@@ -127,6 +139,29 @@ public struct Timeline: Equatable, Sendable, Codable {
             cursor += clip.outputDuration
         }
         return nil
+    }
+
+    /// Output ranges that still contain any part of a source interval.
+    /// A zoom or caption can start before a trim, or end after the take, and still belong on the film.
+    public func outputSpans(takeID: UUID, sourceStart: Double, sourceEnd: Double) -> [OutputSpan] {
+        guard sourceEnd > sourceStart else { return [] }
+        var spans: [OutputSpan] = []
+        var cursor = 0.0
+        for clip in clips {
+            defer { cursor += clip.outputDuration }
+            guard clip.takeID == takeID else { continue }
+            let start = max(sourceStart, clip.sourceStart)
+            let end = min(sourceEnd, clip.sourceEnd)
+            guard end - start > 0.000_1 else { continue }
+            let speed = max(clip.speed, 0.05)
+            spans.append(
+                OutputSpan(
+                    start: cursor + (start - clip.sourceStart) / speed,
+                    end: cursor + (end - clip.sourceStart) / speed
+                )
+            )
+        }
+        return spans
     }
 
     public mutating func appendTake(_ take: Take) {

@@ -1,6 +1,7 @@
 import AVFoundation
 import CoreMedia
 import Foundation
+import PeloraCore
 import ScreenCaptureKit
 
 enum CaptureTarget: Equatable {
@@ -16,12 +17,38 @@ struct CaptureGeometry {
     var pixelHeight: Int
 }
 
+/// Live capture rectangle in the same top-left global space as pointer events.
+final class CaptureGeometryBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var geometry = CaptureGeometry(origin: .zero, size: CGSize(width: 1, height: 1), pixelWidth: 1920, pixelHeight: 1080)
+
+    func replace(_ geometry: CaptureGeometry) {
+        lock.lock()
+        self.geometry = geometry
+        lock.unlock()
+    }
+
+    func update(origin: CGPoint, size: CGSize) {
+        lock.lock()
+        geometry.origin = origin
+        geometry.size = CGSize(width: max(size.width, 1), height: max(size.height, 1))
+        lock.unlock()
+    }
+
+    var current: CaptureGeometry {
+        lock.lock()
+        defer { lock.unlock() }
+        return geometry
+    }
+}
+
 final class ScreenCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private let queue = DispatchQueue(label: "pelora.screen")
     private var stream: SCStream?
     private var writer: MovieWriter?
     private var clock: RecordingClock?
-    private(set) var geometry = CaptureGeometry(origin: .zero, size: CGSize(width: 1, height: 1), pixelWidth: 1920, pixelHeight: 1080)
+    let geometryBox = CaptureGeometryBox()
+    var geometry: CaptureGeometry { geometryBox.current }
 
     func start(
         target: CaptureTarget,
@@ -63,13 +90,17 @@ final class ScreenCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
             filter = SCContentFilter(display: display, excludingWindows: ownWindows)
             sourceRect = rect
             pointSize = rect.size
-            origin = CGPoint(x: display.frame.origin.x + rect.origin.x, y: display.frame.origin.y + rect.origin.y)
+            let mapped = CaptureMapping.globalOrigin(
+                displayOrigin: Vec2(x: display.frame.origin.x, y: display.frame.origin.y),
+                localRect: Rect2(x: rect.origin.x, y: rect.origin.y, width: rect.width, height: rect.height)
+            )
+            origin = CGPoint(x: mapped.x, y: mapped.y)
         }
 
         let scale = max(CGFloat(filter.pointPixelScale), 1)
         let pixelWidth = max(Int((pointSize.width * scale).rounded()), 2) & ~1
         let pixelHeight = max(Int((pointSize.height * scale).rounded()), 2) & ~1
-        geometry = CaptureGeometry(origin: origin, size: pointSize, pixelWidth: pixelWidth, pixelHeight: pixelHeight)
+        geometryBox.replace(CaptureGeometry(origin: origin, size: pointSize, pixelWidth: pixelWidth, pixelHeight: pixelHeight))
 
         let configuration = SCStreamConfiguration()
         configuration.width = pixelWidth
@@ -119,6 +150,9 @@ final class ScreenCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
         switch type {
         case .screen:
             guard isCompleteFrame(sampleBuffer) else { return }
+            if let rect = screenRect(sampleBuffer), rect.width > 1, rect.height > 1 {
+                geometryBox.update(origin: rect.origin, size: rect.size)
+            }
             writer?.appendVideo(sampleBuffer, at: clock.now())
         case .audio:
             writer?.appendAudio(sampleBuffer, at: clock.now())
@@ -136,5 +170,21 @@ final class ScreenCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
             return true
         }
         return status == .complete
+    }
+
+    private func screenRect(_ sampleBuffer: CMSampleBuffer) -> CGRect? {
+        guard
+            let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
+            let value = attachments.first?[.screenRect]
+        else {
+            return nil
+        }
+        if let rect = value as? CGRect {
+            return rect
+        }
+        if let dictionary = value as? NSDictionary {
+            return CGRect(dictionaryRepresentation: dictionary as CFDictionary)
+        }
+        return nil
     }
 }

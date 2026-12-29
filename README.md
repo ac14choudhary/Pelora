@@ -46,7 +46,7 @@ On the first take, allow:
 | Permission | Why Pelora asks |
 | --- | --- |
 | Screen Recording | Capture the display, window, or area. The system pointer is not drawn into the movie. |
-| Accessibility | Read pointer motion, clicks, and shortcut chords so they can be redrawn later. |
+| Accessibility | Read pointer motion, clicks, and shortcut chords so they can be redrawn later. Shortcuts themselves do not need this permission. |
 | Microphone | Record narration as its own track. |
 | Camera | Record the camera as its own picture. |
 | Speech Recognition | Write captions on this Mac. Audio stays on the machine. |

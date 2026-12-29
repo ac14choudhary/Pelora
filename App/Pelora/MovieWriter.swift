@@ -117,7 +117,15 @@ final class MovieWriter: @unchecked Sendable {
             return duration
         }
         let count = CMSampleBufferGetNumSamples(sample)
-        return CMTime(value: CMTimeValue(max(count, 1)), timescale: 48_000)
+        var rate = 48_000.0
+        if let format = CMSampleBufferGetFormatDescription(sample),
+           let description = CMAudioFormatDescriptionGetStreamBasicDescription(format) {
+            let sampleRate = description.pointee.mSampleRate
+            if sampleRate > 0 {
+                rate = sampleRate
+            }
+        }
+        return CMTime(seconds: Double(max(count, 1)) / rate, preferredTimescale: 48_000)
     }
 
     /// Holds the last picture through the end of the take when the screen was still.

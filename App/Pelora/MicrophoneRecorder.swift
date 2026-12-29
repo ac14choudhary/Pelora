@@ -125,6 +125,14 @@ final class MicrophoneRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDe
             return duration
         }
         let count = CMSampleBufferGetNumSamples(sampleBuffer)
-        return CMTime(value: CMTimeValue(max(count, 1)), timescale: 48_000)
+        var rate = 48_000.0
+        if let format = CMSampleBufferGetFormatDescription(sampleBuffer),
+           let description = CMAudioFormatDescriptionGetStreamBasicDescription(format) {
+            let sampleRate = description.pointee.mSampleRate
+            if sampleRate > 0 {
+                rate = sampleRate
+            }
+        }
+        return CMTime(seconds: Double(max(count, 1)) / rate, preferredTimescale: 48_000)
     }
 }

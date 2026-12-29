@@ -106,4 +106,31 @@ final class TimelineEditingTests: XCTestCase {
         XCTAssertTrue(srt.contains("00:00:01,000 --> 00:00:02,000"))
         _ = timeline
     }
+
+    func testOutputSpansKeepAZoomThatExtendsPastTheTrimmedClip() {
+        let take = UUID()
+        let timeline = Timeline(clips: [
+            Clip(takeID: take, sourceStart: 1, sourceEnd: 3, speed: 2)
+        ])
+        let spans = timeline.outputSpans(takeID: take, sourceStart: 0.2, sourceEnd: 4.5)
+        XCTAssertEqual(spans.count, 1)
+        XCTAssertEqual(spans[0].start, 0, accuracy: 0.0001)
+        XCTAssertEqual(spans[0].end, 1, accuracy: 0.0001)
+        XCTAssertNil(timeline.outputTime(takeID: take, sourceTime: 0.2))
+        XCTAssertNil(timeline.outputTime(takeID: take, sourceTime: 4.5))
+    }
+
+    func testCaptionThatOnlyPartlySurvivesACutStillMaps() {
+        let take = UUID()
+        var timeline = Timeline(clips: [
+            Clip(takeID: take, sourceStart: 0, sourceEnd: 6)
+        ])
+        timeline.cutSource(takeID: take, start: 2, end: 3)
+        let cues = [
+            CaptionCue(takeID: take, sourceStart: 1.5, sourceEnd: 2.5, text: "partial")
+        ]
+        let srt = CaptionEditor.srt(cues: cues, timeline: timeline)
+        XCTAssertTrue(srt.contains("partial"))
+        XCTAssertTrue(srt.contains("00:00:01,500 --> 00:00:02,000"))
+    }
 }

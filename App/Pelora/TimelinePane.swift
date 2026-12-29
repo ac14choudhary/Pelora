@@ -39,11 +39,10 @@ struct TimelinePane: View {
 
             lane(title: "Zooms", color: PeloraTheme.clay) {
                 ForEach(model.document.zooms) { zoom in
-                    if let start = model.document.timeline.outputTime(takeID: zoom.takeID, sourceTime: zoom.sourceStart),
-                       let end = model.document.timeline.outputTime(takeID: zoom.takeID, sourceTime: zoom.sourceEnd) {
+                    ForEach(Array(model.document.timeline.outputSpans(takeID: zoom.takeID, sourceStart: zoom.sourceStart, sourceEnd: zoom.sourceEnd).enumerated()), id: \.offset) { _, span in
                         block(
-                            start: start,
-                            duration: max(end - start, 0.05),
+                            start: span.start,
+                            duration: max(span.duration, 0.05),
                             label: String(format: "%.1f×", zoom.scale),
                             selected: model.selectedZoomID == zoom.id
                         )
@@ -54,11 +53,10 @@ struct TimelinePane: View {
 
             lane(title: "Words", color: PeloraTheme.ink) {
                 ForEach(model.document.captions) { cue in
-                    if let start = model.document.timeline.outputTime(takeID: cue.takeID, sourceTime: cue.sourceStart),
-                       let end = model.document.timeline.outputTime(takeID: cue.takeID, sourceTime: cue.sourceEnd) {
+                    ForEach(Array(model.document.timeline.outputSpans(takeID: cue.takeID, sourceStart: cue.sourceStart, sourceEnd: cue.sourceEnd).enumerated()), id: \.offset) { _, span in
                         block(
-                            start: start,
-                            duration: max(end - start, 0.05),
+                            start: span.start,
+                            duration: max(span.duration, 0.05),
                             label: cue.text,
                             selected: false
                         )
