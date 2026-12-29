@@ -26,19 +26,23 @@ struct StagePreview: View {
                     .resizable()
                     .scaledToFit()
                     .frame(width: canvas.width, height: canvas.height)
-                    .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: PeloraTheme.radiusLarge, style: .continuous))
                     .shadow(color: .black.opacity(0.12), radius: 18, y: 8)
             } else {
-                VStack(spacing: 8) {
-                    Text("The stage is empty")
-                        .font(.system(size: 22, weight: .medium, design: .serif))
-                    Text("Start a take. Pelora frames it after you stop.")
-                        .font(.system(size: 13))
-                        .foregroundStyle(PeloraTheme.mute)
+                KitCard {
+                    VStack(spacing: 8) {
+                        Text("The stage is empty")
+                            .font(PeloraTheme.title)
+                            .foregroundStyle(PeloraTheme.ink)
+                        Text("Start a take. Pelora frames it after you stop.")
+                            .font(PeloraTheme.body)
+                            .foregroundStyle(PeloraTheme.mute)
+                        Button("New Take") { model.showRecorder = true }
+                            .buttonStyle(PeloraButtonStyle(kind: .primary))
+                            .accessibilityLabel("New Take")
+                    }
+                    .frame(width: canvas.width, height: canvas.height)
                 }
-                .frame(width: canvas.width, height: canvas.height)
-                .background(PeloraTheme.card)
-                .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
             }
         }
     }

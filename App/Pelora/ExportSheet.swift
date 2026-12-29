@@ -6,67 +6,78 @@ struct ExportSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("Export film")
-                .font(.system(size: 24, weight: .semibold, design: .serif))
-            Picker("Format", selection: $model.document.export.format) {
-                Text("MP4").tag(ExportFormat.mp4)
-                Text("MOV").tag(ExportFormat.mov)
-                Text("GIF").tag(ExportFormat.gif)
-                Text("ProRes").tag(ExportFormat.prores)
-            }
-            .pickerStyle(.segmented)
-
-            Picker("Size", selection: $model.document.export.longEdge) {
-                ForEach(sizeChoices, id: \.self) { edge in
-                    Text("\(edge)").tag(edge)
-                }
-            }
-            Picker("Frames", selection: $model.document.export.fps) {
-                ForEach(frameChoices, id: \.self) { fps in
-                    Text("\(fps) fps").tag(fps)
-                }
-            }
-            Picker("Quality", selection: $model.document.export.quality) {
-                Text("Draft").tag(ExportQuality.draft)
-                Text("Standard").tag(ExportQuality.standard)
-                Text("High").tag(ExportQuality.high)
-            }
+                .font(PeloraTheme.title)
+                .foregroundStyle(PeloraTheme.ink)
+            PeloraSegmented(
+                title: "Format",
+                selection: $model.document.export.format,
+                options: [
+                    (.mp4, "MP4"),
+                    (.mov, "MOV"),
+                    (.gif, "GIF"),
+                    (.prores, "ProRes")
+                ]
+            )
+            PeloraMenu(
+                title: "Size",
+                selection: $model.document.export.longEdge,
+                options: sizeChoices.map { ($0, "\($0)") }
+            )
+            PeloraMenu(
+                title: "Frames",
+                selection: $model.document.export.fps,
+                options: frameChoices.map { ($0, "\($0) fps") }
+            )
+            PeloraMenu(
+                title: "Quality",
+                selection: $model.document.export.quality,
+                options: [
+                    (.draft, "Draft"),
+                    (.standard, "Standard"),
+                    (.high, "High")
+                ]
+            )
             if model.document.export.format == .prores {
-                Picker("ProRes", selection: $model.document.export.proresProfile) {
-                    ForEach(ProResProfile.allCases) { profile in
-                        Text(profile.label).tag(profile)
-                    }
-                }
+                PeloraMenu(
+                    title: "ProRes",
+                    selection: $model.document.export.proresProfile,
+                    options: ProResProfile.allCases.map { ($0, $0.label) }
+                )
             }
             if model.document.export.format == .prores, model.document.export.proresProfile.keepsAlpha {
-                Toggle("Transparent backdrop", isOn: transparentBinding)
+                PeloraToggle(title: "Transparent backdrop", isOn: transparentBinding)
             }
-            Toggle("Copy the file to the clipboard", isOn: $model.document.export.copyToClipboard)
+            KitCheckbox(title: "Copy the file to the clipboard", isOn: $model.document.export.copyToClipboard)
             Text(estimateLabel)
-                .font(.system(size: 12))
+                .font(PeloraTheme.caption)
                 .foregroundStyle(PeloraTheme.mute)
 
             if model.isExporting {
                 ProgressView(value: model.exportProgress)
+                    .tint(PeloraTheme.lagoon)
                 Text("Rendering the film.")
-                    .font(.system(size: 12))
+                    .font(PeloraTheme.caption)
                     .foregroundStyle(PeloraTheme.mute)
             }
 
             HStack {
                 Button("Close") { dismiss() }
+                    .buttonStyle(PeloraButtonStyle())
                 Spacer()
                 Button("Export") {
                     Task { await model.exportFilm() }
                 }
-                .buttonStyle(PeloraPrimaryButton())
+                .buttonStyle(PeloraButtonStyle(kind: .primary, size: .lg))
                 .disabled(model.isExporting || model.document.takes.isEmpty)
+                .accessibilityLabel("Export")
             }
         }
         .padding(24)
-        .frame(width: 420)
+        .frame(width: 440)
         .background(PeloraTheme.paper)
+        .focusEffectDisabled()
     }
 
     private var transparentBinding: Binding<Bool> {

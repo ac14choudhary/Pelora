@@ -57,4 +57,39 @@ final class CursorSmootherTests: XCTestCase {
         )
         XCTAssertEqual(rendered.opacity, 0)
     }
+
+    func testRestingCursorHoldsStill() {
+        let point = Vec2(x: 0.42, y: 0.37)
+        let track = CursorTrack(samples: [
+            CursorSample(time: 0, position: point),
+            CursorSample(time: 1.2, position: point)
+        ])
+        let style = CursorStyle(smoothing: 0.8, hideWhenIdle: false)
+        let first = CursorSmoother.render(track: track, style: style, at: 0.9)
+        let second = CursorSmoother.render(track: track, style: style, at: 1.05)
+        XCTAssertEqual(first.position.x, point.x, accuracy: 0.0008)
+        XCTAssertEqual(second.position.distance(to: first.position), 0, accuracy: 0.0004)
+        XCTAssertEqual(second.velocity.length, 0, accuracy: 0.0001)
+    }
+
+    func testLongerClickDurationKeepsThePulseAlive() {
+        let track = CursorTrack(
+            samples: [CursorSample(time: 0, position: Vec2(x: 0.3, y: 0.3))],
+            clicks: [ClickEvent(time: 0.1, position: Vec2(x: 0.3, y: 0.3), button: .left, isDown: true)]
+        )
+        let short = CursorSmoother.render(track: track, style: CursorStyle(hideWhenIdle: false, clickDuration: 0.2), at: 0.4)
+        let long = CursorSmoother.render(track: track, style: CursorStyle(hideWhenIdle: false, clickDuration: 0.8), at: 0.4)
+        XCTAssertEqual(short.clickPulse, 0, accuracy: 0.0001)
+        XCTAssertGreaterThan(long.clickPulse, 0.2)
+    }
+
+    func testIdleDelayKeepsThePointerVisibleUntilTheDelayPasses() {
+        let track = CursorTrack(samples: [
+            CursorSample(time: 0, position: Vec2(x: 0.4, y: 0.4)),
+            CursorSample(time: 3, position: Vec2(x: 0.4, y: 0.4))
+        ])
+        let style = CursorStyle(hideWhenIdle: true, idleDelay: 2.0)
+        XCTAssertEqual(CursorSmoother.idleOpacity(track: track, style: style, at: 1.2), 1, accuracy: 0.0001)
+        XCTAssertLessThan(CursorSmoother.idleOpacity(track: track, style: style, at: 2.6), 0.2)
+    }
 }

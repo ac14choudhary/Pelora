@@ -12,7 +12,7 @@ swiftc -emit-module -emit-library -module-name PeloraCore -parse-as-library \
   -emit-module-path "$BUILD/PeloraCore.swiftmodule"
 
 APP_SOURCES=()
-for file in "$ROOT"/App/Pelora/*.swift; do
+for file in ${(f)"$(find "$ROOT/App/Pelora" -name '*.swift' | sort)"}; do
   if [[ "$(basename "$file")" != "PeloraApp.swift" ]]; then
     APP_SOURCES+=("$file")
   fi

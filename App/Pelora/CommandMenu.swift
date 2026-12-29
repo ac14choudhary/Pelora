@@ -27,13 +27,14 @@ struct CommandMenuSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Find a command")
-                .font(.system(size: 22, weight: .semibold, design: .serif))
-            TextField("Search", text: $model.commandQuery)
-                .textFieldStyle(.roundedBorder)
+                .font(PeloraTheme.title)
+                .foregroundStyle(PeloraTheme.ink)
+            PeloraField(placeholder: "Search", text: $model.commandQuery, label: "Search commands")
             let query = model.commandQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
             let shown = actions.filter { query.isEmpty || $0.0.lowercased().contains(query) }
             if shown.isEmpty {
                 Text("No command matches that search.")
+                    .font(PeloraTheme.label)
                     .foregroundStyle(PeloraTheme.mute)
             }
             ForEach(shown, id: \.0) { action in
@@ -41,17 +42,18 @@ struct CommandMenuSheet: View {
                     action.1()
                     dismiss()
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(PeloraButtonStyle(kind: .quiet))
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 4)
             }
             HStack {
                 Spacer()
                 Button("Close") { dismiss() }
+                    .buttonStyle(PeloraButtonStyle())
             }
         }
         .padding(24)
-        .frame(width: 420)
+        .frame(width: 440)
         .background(PeloraTheme.paper)
+        .focusEffectDisabled()
     }
 }

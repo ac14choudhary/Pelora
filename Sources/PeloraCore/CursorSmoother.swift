@@ -9,6 +9,7 @@ public struct CursorStyle: Equatable, Sendable, Codable {
     public var clickHighlight: Bool
     public var motionBlur: Bool
     public var hidden: Bool
+    public var clickDuration: Double
 
     public init(
         smoothing: Double = 0.62,
@@ -17,7 +18,8 @@ public struct CursorStyle: Equatable, Sendable, Codable {
         idleDelay: Double = 1.4,
         clickHighlight: Bool = true,
         motionBlur: Bool = true,
-        hidden: Bool = false
+        hidden: Bool = false,
+        clickDuration: Double = 0.38
     ) {
         self.smoothing = smoothing
         self.size = size
@@ -26,6 +28,19 @@ public struct CursorStyle: Equatable, Sendable, Codable {
         self.clickHighlight = clickHighlight
         self.motionBlur = motionBlur
         self.hidden = hidden
+        self.clickDuration = clickDuration
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        smoothing = try container.decodeIfPresent(Double.self, forKey: .smoothing) ?? 0.62
+        size = try container.decodeIfPresent(Double.self, forKey: .size) ?? 1.35
+        hideWhenIdle = try container.decodeIfPresent(Bool.self, forKey: .hideWhenIdle) ?? true
+        idleDelay = try container.decodeIfPresent(Double.self, forKey: .idleDelay) ?? 1.4
+        clickHighlight = try container.decodeIfPresent(Bool.self, forKey: .clickHighlight) ?? true
+        motionBlur = try container.decodeIfPresent(Bool.self, forKey: .motionBlur) ?? true
+        hidden = try container.decodeIfPresent(Bool.self, forKey: .hidden) ?? false
+        clickDuration = try container.decodeIfPresent(Double.self, forKey: .clickDuration) ?? 0.38
     }
 }
 
@@ -73,6 +88,11 @@ public enum CursorSmoother {
             let accel = delta * stiffness - velocity * damping
             velocity = velocity + accel * dt
             position = position + velocity * dt
+            // Hold still once the pointer has settled, so a resting cursor does not shimmer.
+            if raw.position.distance(to: position) < 0.0008, velocity.length < 0.01 {
+                position = raw.position
+                velocity = .zero
+            }
 
             if let click = nearestClick(track, around: t, window: 0.05) {
                 let pull = 1 - MathSupport.clamp(abs(click.time - t) / 0.05, 0, 1)
@@ -81,7 +101,7 @@ public enum CursorSmoother {
         }
 
         let opacity = idleOpacity(track: track, style: style, at: time)
-        let pulse = clickPulse(track: track, at: time)
+        let pulse = clickPulse(track: track, at: time, duration: style.clickDuration)
         return RenderedCursor(position: position, opacity: opacity, velocity: velocity, clickPulse: pulse)
     }
 
@@ -112,10 +132,13 @@ public enum CursorSmoother {
             .min { abs($0.time - time) < abs($1.time - time) }
     }
 
-    private static func clickPulse(track: CursorTrack, at time: Double) -> Double {
+    private static func clickPulse(track: CursorTrack, at time: Double, duration: Double) -> Double {
         guard let click = track.clicks.last(where: { $0.isDown && $0.time <= time }) else { return 0 }
         let age = time - click.time
-        if age > 0.38 { return 0 }
-        return 1 - age / 0.38
+        let span = max(duration, 0.12)
+        if age > span { return 0 }
+        let t = age / span
+        // Ease out so the mark leaves quickly and then settles.
+        return 1 - (t * t * (3 - 2 * t))
     }
 }

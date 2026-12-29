@@ -85,7 +85,7 @@ Export           MP4, MOV, GIF, or ProRes, including 4444 with alpha
 | Renderer | `FrameComposer` draws backdrop, frame, zoom crop, loupe, pointer, camera, shortcuts, captions, and masks. |
 | Timeline | Clips point at takes. Zooms, captions, masks, and camera layouts stay editable after cuts. |
 | Export | Renders each output frame, writes H.264 or ProRes, and muxes system audio and microphone. |
-| UI | Take rail, stage, inspector, timeline, native menus, and shortcut list. |
+| UI | Take rail, stage, inspector, timeline, native menus, shortcut list, and the zinc control kit in `App/Pelora/UI/Kit`. |
 
 ## Tests
 
@@ -95,7 +95,7 @@ Core logic can be checked without a Mac UI:
 swift test
 ```
 
-On a Mac you can also build the app and run the export pipeline harness, which feeds a synthetic take through preview-equivalent rendering and checks MP4, MOV, GIF, ProRes, loupe, covers, ripple, shortcuts, split layout, and native-size decode:
+On a Mac you can also build the app and run the export pipeline harness, which feeds a synthetic take through preview-equivalent rendering and checks MP4, MOV, GIF, ProRes, loupe, covers, ripple, shortcuts, split layout, camera overlay, device frame, manual zoom, trim, voice cleanup, clipboard, recovery, undo, pointer styles, click marks, spotlight, the control kit sizes, and native-size decode:
 
 ```bash
 xcodebuild -project Pelora.xcodeproj -scheme Pelora -configuration Debug -destination 'platform=macOS' build
@@ -123,6 +123,7 @@ The macOS app target itself has to be built with Xcode. `swift test` covers `Pel
 | Sharper zooms from native-size frames and Metal scaling | Done |
 | Glass loupe that follows the pointer | Done |
 | Pointer smoothing, size, idle fade, click ring, ripple, shockwave | Done |
+| Pointer shapes, colors, shadow, press, trail, spotlight, and recorded pointer type | Done |
 | Pointer and zoom motion smear | Partial — short cursor trails, not per-pixel blur |
 | Backdrop, margin, corners, shadow, inset | Done |
 | Solid, wash, generated papers, or your image | Done |

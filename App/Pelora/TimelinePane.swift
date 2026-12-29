@@ -3,30 +3,56 @@ import PeloraCore
 
 struct TimelinePane: View {
     @Bindable var model: AppModel
+    @State private var hoveringClipID: UUID?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Button(model.isPlaying ? "Pause" : "Play") { model.togglePlayback() }
+                    .buttonStyle(PeloraButtonStyle(kind: .primary))
+                    .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
                 Button("Split") { model.splitAtPlayhead() }
+                    .buttonStyle(PeloraButtonStyle())
+                    .accessibilityLabel("Split at the playhead")
                 Button("Delete clip") { model.deleteSelectedClip() }
+                    .buttonStyle(PeloraButtonStyle(kind: .destructive))
+                    .disabled(model.selectedClipID == nil)
+                    .accessibilityLabel("Delete clip")
                 Button("Add zoom") { model.addManualZoom() }
+                    .buttonStyle(PeloraButtonStyle())
+                    .accessibilityLabel("Add zoom")
                 Spacer()
                 Text("Timeline")
-                    .font(.system(size: 12))
+                    .font(PeloraTheme.caption)
                     .foregroundStyle(PeloraTheme.mute)
-                Slider(value: $model.timelineZoom, in: 1...4)
-                    .frame(width: 90)
+                Text("Zoom")
+                    .font(PeloraTheme.caption)
+                    .foregroundStyle(PeloraTheme.mute)
+                PeloraSliderTrack(
+                    value: $model.timelineZoom,
+                    range: 1...4,
+                    label: "Timeline zoom",
+                    readout: String(format: "%.1f times", model.timelineZoom)
+                )
+                .frame(width: 88)
+                Text(String(format: "%.1f×", model.timelineZoom))
+                    .font(PeloraTheme.mono)
+                    .foregroundStyle(PeloraTheme.mute)
+                    .frame(width: 36, alignment: .trailing)
                 Text(String(format: "%.2fs", model.playhead))
-                    .font(.system(size: 12, design: .monospaced))
+                    .font(PeloraTheme.mono)
                     .foregroundStyle(PeloraTheme.mute)
+                    .accessibilityLabel("Playhead")
+                    .accessibilityValue(String(format: "%.2f seconds", model.playhead))
             }
             .padding(.horizontal, 16)
-            .padding(.top, 12)
+            .padding(.top, 8)
 
-            Slider(
+            PeloraSliderTrack(
                 value: $model.playhead,
-                in: 0...max(model.document.timeline.outputDuration, 0.1)
+                range: 0...max(model.document.timeline.outputDuration, 0.1),
+                label: "Playhead",
+                readout: String(format: "%.2f seconds", model.playhead)
             )
             .padding(.horizontal, 16)
 
@@ -43,6 +69,7 @@ struct TimelinePane: View {
                 ForEach(model.document.resolvedFinish.flags, id: \.self) { flag in
                     flagMark(flag)
                 }
+                playheadMark
             }
 
             lane(title: "Zooms", color: PeloraTheme.clay) {
@@ -57,6 +84,7 @@ struct TimelinePane: View {
                         .onTapGesture { model.selectedZoomID = zoom.id }
                     }
                 }
+                playheadMark
             }
 
             lane(title: "Layout", color: PeloraTheme.ink) {
@@ -69,6 +97,7 @@ struct TimelinePane: View {
                     )
                     .onTapGesture { model.selectedLayoutID = layout.id }
                 }
+                playheadMark
             }
 
             lane(title: "Words", color: PeloraTheme.ink) {
@@ -82,6 +111,7 @@ struct TimelinePane: View {
                         )
                     }
                 }
+                playheadMark
             }
         }
         .background(PeloraTheme.card)
@@ -90,14 +120,14 @@ struct TimelinePane: View {
     private var waveformLane: some View {
         HStack(spacing: 8) {
             Text("Sound")
-                .font(.system(size: 11, weight: .semibold))
+                .font(PeloraTheme.caption.weight(.semibold))
                 .foregroundStyle(PeloraTheme.mute)
                 .frame(width: 48, alignment: .leading)
             GeometryReader { proxy in
                 HStack(alignment: .center, spacing: 1) {
                     if model.waveform.isEmpty {
                         Text("No sound track yet")
-                            .font(.system(size: 11))
+                            .font(PeloraTheme.caption)
                             .foregroundStyle(PeloraTheme.mute)
                     } else {
                         ForEach(Array(model.waveform.enumerated()), id: \.offset) { _, peak in
@@ -117,12 +147,12 @@ struct TimelinePane: View {
     private func lane<Content: View>(title: String, color: Color, @ViewBuilder content: @escaping () -> Content) -> some View {
         HStack(alignment: .center, spacing: 8) {
             Text(title)
-                .font(.system(size: 11, weight: .semibold))
+                .font(PeloraTheme.caption.weight(.semibold))
                 .foregroundStyle(PeloraTheme.mute)
                 .frame(width: 48, alignment: .leading)
             GeometryReader { proxy in
                 ZStack(alignment: .leading) {
-                    RoundedRectangle(cornerRadius: 6)
+                    RoundedRectangle(cornerRadius: PeloraTheme.radiusSmall, style: .continuous)
                         .fill(PeloraTheme.paper)
                     content()
                         .frame(width: proxy.size.width, height: 28, alignment: .leading)
@@ -131,6 +161,19 @@ struct TimelinePane: View {
             .frame(height: 28)
         }
         .padding(.horizontal, 16)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("\(title) lane")
+    }
+
+    private var playheadMark: some View {
+        let total = max(model.document.timeline.outputDuration, 0.1)
+        return GeometryReader { proxy in
+            Rectangle()
+                .fill(PeloraTheme.clayInk)
+                .frame(width: 2, height: 28)
+                .offset(x: proxy.size.width * model.playhead / total)
+                .accessibilityHidden(true)
+        }
     }
 
     private func clipBlock(start: Double, clip: Clip, label: String) -> some View {
@@ -139,29 +182,38 @@ struct TimelinePane: View {
             let x = proxy.size.width * start / total
             let width = max(proxy.size.width * clip.outputDuration / total, 16)
             let selected = model.selectedClipID == clip.id
+            let hovering = hoveringClipID == clip.id
             ZStack(alignment: .leading) {
                 Text(label)
-                    .font(.system(size: 10, weight: .medium))
+                    .font(PeloraTheme.caption.weight(.medium))
                     .lineLimit(1)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 10)
                     .frame(width: width, height: 22, alignment: .leading)
-                    .background(selected ? PeloraTheme.lagoon : PeloraTheme.lagoon.opacity(0.18))
+                    .background(selected ? PeloraTheme.lagoon : (hovering ? PeloraTheme.lagoon.opacity(0.28) : PeloraTheme.lagoon.opacity(0.18)))
                     .foregroundStyle(selected ? Color.white : PeloraTheme.ink)
-                    .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .clipShape(RoundedRectangle(cornerRadius: PeloraTheme.radiusSmall, style: .continuous))
                 if selected, let take = model.document.take(id: clip.takeID) {
-                    Color.clear
-                        .frame(width: 8, height: 22)
-                        .contentShape(Rectangle())
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(Color.white.opacity(0.9))
+                        .frame(width: 4, height: 14)
+                        .padding(.leading, 3)
+                        .contentShape(Rectangle().inset(by: -4))
                         .gesture(trimGesture(clip: clip, take: take, edge: .start, width: proxy.size.width, total: total))
-                    Color.clear
-                        .frame(width: 8, height: 22)
-                        .contentShape(Rectangle())
-                        .offset(x: width - 8)
+                        .accessibilityLabel("Trim start")
+                    RoundedRectangle(cornerRadius: 2, style: .continuous)
+                        .fill(Color.white.opacity(0.9))
+                        .frame(width: 4, height: 14)
+                        .offset(x: width - 7)
+                        .contentShape(Rectangle().inset(by: -4))
                         .gesture(trimGesture(clip: clip, take: take, edge: .end, width: proxy.size.width, total: total))
+                        .accessibilityLabel("Trim end")
                 }
             }
             .offset(x: x, y: 3)
             .onTapGesture { model.selectedClipID = clip.id }
+            .onHover { hoveringClipID = $0 ? clip.id : (hoveringClipID == clip.id ? nil : hoveringClipID) }
+            .accessibilityLabel(label)
+            .accessibilityAddTraits(selected ? .isSelected : [])
         }
     }
 
@@ -198,13 +250,13 @@ struct TimelinePane: View {
             let x = proxy.size.width * start / total
             let width = max(proxy.size.width * duration / total, 8)
             Text(label)
-                .font(.system(size: 10, weight: .medium))
+                .font(PeloraTheme.caption.weight(.medium))
                 .lineLimit(1)
-                .padding(.horizontal, 6)
+                .padding(.horizontal, 8)
                 .frame(width: width, height: 22, alignment: .leading)
                 .background(selected ? PeloraTheme.lagoon : PeloraTheme.lagoon.opacity(0.18))
                 .foregroundStyle(selected ? Color.white : PeloraTheme.ink)
-                .clipShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .clipShape(RoundedRectangle(cornerRadius: PeloraTheme.radiusSmall, style: .continuous))
                 .offset(x: x, y: 3)
         }
     }

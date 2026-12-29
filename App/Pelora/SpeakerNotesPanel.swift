@@ -39,24 +39,15 @@ private struct SpeakerNotesView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Talking points stay on this Mac and out of the take.")
-                .font(.system(size: 12))
+                .font(PeloraTheme.label)
                 .foregroundStyle(PeloraTheme.mute)
             TextEditor(text: $model.speakerNotes)
                 .font(.system(size: CGFloat(model.notesFontSize)))
                 .opacity(model.notesOpacity)
                 .scrollContentBackground(.hidden)
-            HStack {
-                Text("Size")
-                Slider(value: $model.notesFontSize, in: 12...28)
-            }
-            HStack {
-                Text("Fade")
-                Slider(value: $model.notesOpacity, in: 0.35...1)
-            }
-            HStack {
-                Text("Scroll")
-                Slider(value: $model.notesScroll, in: 0...1)
-            }
+            PeloraSlider(title: "Size", value: $model.notesFontSize, range: 12...28, format: "%.0f")
+            PeloraSlider(title: "Fade", value: $model.notesOpacity, range: 0.35...1)
+            PeloraSlider(title: "Scroll", value: $model.notesScroll, range: 0...1)
         }
         .padding(12)
         .background(PeloraTheme.paper)

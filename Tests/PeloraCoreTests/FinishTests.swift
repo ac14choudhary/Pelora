@@ -84,6 +84,28 @@ final class FinishTests: XCTestCase {
         XCTAssertEqual(AutoAspect.nearest(width: 1440, height: 1080), .classic)
     }
 
+    func testLookPresetKeepsCursorChoices() throws {
+        var finish = FilmFinish.standard
+        finish.cursorGlyph = .roundedArrow
+        finish.cursorPaint = .outlined
+        finish.trailLength = 5
+        finish.cursorSpotlight = true
+        let preset = LookPreset(
+            name: "Desk",
+            style: StageStyle(),
+            cursorStyle: CursorStyle(smoothing: 0.35, size: 1.6),
+            finish: finish,
+            export: ExportSpec(format: .mp4, copyToClipboard: true)
+        )
+        let decoded = try JSONDecoder().decode(LookPreset.self, from: JSONEncoder().encode(preset))
+        XCTAssertEqual(decoded.finish.cursorGlyph, .roundedArrow)
+        XCTAssertEqual(decoded.finish.cursorPaint, .outlined)
+        XCTAssertEqual(decoded.finish.trailLength, 5)
+        XCTAssertTrue(decoded.finish.cursorSpotlight)
+        XCTAssertTrue(decoded.export.copyToClipboard)
+        XCTAssertEqual(decoded.cursorStyle.size, 1.6, accuracy: 0.0001)
+    }
+
     func testHexColorRoundTrip() {
         let color = HexColor.parse("#C46A3A")
         XCTAssertEqual(color?.r ?? 0, 196.0 / 255.0, accuracy: 0.01)

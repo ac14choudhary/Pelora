@@ -45,6 +45,8 @@ final class AppModel {
     var solidHex = "#F5F0E6"
     var captionHex = "#F5F0E6"
     var clickHex = "#C46A3A"
+    var cursorFillHex = "#FEFDFB"
+    var cursorOutlineHex = "#1A1714"
     var recentProjects: [URL] = []
     var showShortcutList = false
 
@@ -935,6 +937,28 @@ final class AppModel {
         lastError = nil
     }
 
+    func applyCursorFillHex() {
+        guard let color = HexColor.parse(cursorFillHex) else {
+            lastError = "Use a six-digit pointer color such as #FEFDFB."
+            return
+        }
+        var finish = document.resolvedFinish
+        finish.cursorFill = color
+        document.finish = finish
+        lastError = nil
+    }
+
+    func applyCursorOutlineHex() {
+        guard let color = HexColor.parse(cursorOutlineHex) else {
+            lastError = "Use a six-digit outline color such as #1A1714."
+            return
+        }
+        var finish = document.resolvedFinish
+        finish.cursorOutline = color
+        document.finish = finish
+        lastError = nil
+    }
+
     func hideShortcut(_ label: String) {
         var finish = document.resolvedFinish
         if !finish.hiddenShortcuts.contains(label) {
@@ -971,17 +995,10 @@ final class AppModel {
         let root = movies.appendingPathComponent("Pelora", isDirectory: true)
         guard let films = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
         for film in films where film.pathExtension == "pelora" {
-            let takes = film.appendingPathComponent("takes", isDirectory: true)
-            guard let folders = try? FileManager.default.contentsOfDirectory(at: takes, includingPropertiesForKeys: nil) else { continue }
-            for folder in folders {
-                let marker = folder.appendingPathComponent("in-progress.json")
-                let movie = folder.appendingPathComponent("screen.mov")
-                guard FileManager.default.fileExists(atPath: marker.path),
-                      FileManager.default.fileExists(atPath: movie.path) else { continue }
-                recoveredTakeMessage = "An interrupted take is in \(film.lastPathComponent). Open that film to keep the picture."
-                statusMessage = recoveredTakeMessage ?? statusMessage
-                return
-            }
+            guard InterruptedTake.unfinishedMovie(in: film) != nil else { continue }
+            recoveredTakeMessage = "An interrupted take is in \(film.lastPathComponent). Open that film to keep the picture."
+            statusMessage = recoveredTakeMessage ?? statusMessage
+            return
         }
     }
 

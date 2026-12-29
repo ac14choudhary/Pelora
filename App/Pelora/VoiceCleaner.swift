@@ -34,7 +34,16 @@ enum VoiceCleaner {
         }
         let output = url.deletingLastPathComponent().appendingPathComponent("microphone-clean.caf")
         try? FileManager.default.removeItem(at: output)
-        let file = try AVAudioFile(forWriting: output, settings: format.settings)
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: format.sampleRate,
+            AVNumberOfChannelsKey: format.channelCount,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false
+        ]
+        let file = try AVAudioFile(forWriting: output, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
         try file.write(from: buffer)
         return output
     }

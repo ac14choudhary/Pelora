@@ -38,6 +38,16 @@ final class TimelineEditingTests: XCTestCase {
         XCTAssertEqual(timeline.outputDuration, 3, accuracy: 0.0001)
     }
 
+    func testVolumeStaysOnTheClip() {
+        let take = UUID()
+        var timeline = Timeline(clips: [
+            Clip(takeID: take, sourceStart: 0, sourceEnd: 2, volume: 1)
+        ])
+        timeline.clips[0].volume = 0.35
+        XCTAssertEqual(timeline.clips[0].volume, 0.35, accuracy: 0.0001)
+        XCTAssertEqual(timeline.outputDuration, 2, accuracy: 0.0001)
+    }
+
     func testSpeedIsClampedAndChangesOutputTime() {
         let take = UUID()
         var timeline = Timeline(clips: [

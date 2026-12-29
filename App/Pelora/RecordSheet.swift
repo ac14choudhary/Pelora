@@ -34,131 +34,155 @@ struct RecordSheet: View {
     @State private var windowHeight = 800.0
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            Text("New take")
-                .font(.system(size: 24, weight: .semibold, design: .serif))
-            Text("Pelora records the picture without the pointer, then draws the pointer back from its own track.")
-                .font(.system(size: 13))
-                .foregroundStyle(PeloraTheme.mute)
-
-            Picker("What to record", selection: $mode) {
-                Text("Display").tag(RecordMode.display)
-                Text("Window").tag(RecordMode.window)
-                Text("Area").tag(RecordMode.area)
-                Text("Device").tag(RecordMode.device)
-            }
-            .pickerStyle(.segmented)
-
-            if mode == .display {
-                if model.displays.isEmpty {
-                    Text("No display is available yet. Allow Screen Recording, then open this sheet again.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(PeloraTheme.mute)
-                } else {
-                    Picker("Display", selection: $displayID) {
-                        ForEach(model.displays, id: \.displayID) { display in
-                            Text("Display \(display.displayID)").tag(display.displayID)
-                        }
-                    }
-                }
-            }
-
-            if mode == .area {
-                Toggle("Use a typed size", isOn: $useTypedArea)
-                if useTypedArea {
-                    Stepper("Width \(Int(areaWidth))", value: $areaWidth, in: 320...3840, step: 20)
-                    Stepper("Height \(Int(areaHeight))", value: $areaHeight, in: 240...2160, step: 20)
-                }
-            }
-
-            if mode == .window {
-                Stepper("Width \(Int(windowWidth))", value: $windowWidth, in: 480...3840, step: 20)
-                Stepper("Height \(Int(windowHeight))", value: $windowHeight, in: 320...2160, step: 20)
-                Button("Resize the chosen window") {
-                    model.resizeSelectedWindow(width: windowWidth, height: windowHeight)
-                }
-                if model.windows.isEmpty {
-                    Text("No window is available yet. Allow Screen Recording, then open this sheet again.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(PeloraTheme.mute)
-                } else {
-                    Picker("Window", selection: $windowID) {
-                        ForEach(model.windows, id: \.windowID) { window in
-                            Text(window.title ?? "Window").tag(window.windowID)
-                        }
-                    }
-                }
-            }
-
-            if mode == .device {
-                if devices.isEmpty {
-                    Text("Connect an iPhone or iPad with a cable. Pelora records the device picture. Taps are not stored, so this take has no pointer track.")
-                        .font(.system(size: 12))
-                        .foregroundStyle(PeloraTheme.mute)
-                } else {
-                    Picker("Device", selection: $deviceID) {
-                        ForEach(devices, id: \.uniqueID) { device in
-                            Text(device.localizedName).tag(device.uniqueID)
-                        }
-                    }
-                }
-            }
-
-            Toggle("Microphone", isOn: $microphone)
-            if microphone, !microphones.isEmpty {
-                Picker("Microphone", selection: $microphoneID) {
-                    ForEach(microphones, id: \.uniqueID) { device in
-                        Text(device.localizedName).tag(device.uniqueID)
-                    }
-                }
-                Toggle("Stereo microphone", isOn: $stereo)
-                Text(String(format: "Level %.0f%%", model.micLevel * 100))
-                    .font(.system(size: 12))
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("New take")
+                    .font(PeloraTheme.title)
+                    .foregroundStyle(PeloraTheme.ink)
+                Text("Pelora records the picture without the pointer, then draws the pointer back from its own track.")
+                    .font(PeloraTheme.body)
                     .foregroundStyle(PeloraTheme.mute)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            Toggle("Sound from this Mac", isOn: $systemAudio)
-            if systemAudio, !audioApps.isEmpty {
-                Picker("Sound from", selection: $audioApp) {
-                    Text("Every app").tag("")
-                    ForEach(audioApps, id: \.bundleIdentifier) { app in
-                        Text(app.applicationName).tag(app.bundleIdentifier)
-                    }
-                }
-            }
-            Toggle("Camera", isOn: $camera)
-            if camera {
-                if !cameras.isEmpty {
-                    Picker("Camera", selection: $cameraID) {
-                        ForEach(cameras, id: \.uniqueID) { device in
-                            Text(device.localizedName).tag(device.uniqueID)
-                        }
-                    }
-                }
-                Picker("Camera size", selection: $cameraHeight) {
-                    Text("720p").tag(720)
-                    Text("1080p").tag(1080)
-                    Text("4K").tag(2160)
-                }
-            }
-            Toggle("Hide desktop icons", isOn: $hideDesktop)
-            Toggle("Leave notifications out", isOn: $excludeNotifications)
-            Toggle("Show talking points", isOn: $showNotes)
-            Stepper("Countdown \(countdown)s", value: $countdown, in: 0...5)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.horizontal, 24)
+            .padding(.top, 24)
+            .padding(.bottom, 12)
 
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                PeloraSegmented(
+                    title: "What to record",
+                    selection: $mode,
+                    options: [
+                        (.display, "Display"),
+                        (.window, "Window"),
+                        (.area, "Area"),
+                        (.device, "Device")
+                    ]
+                )
+
+                if mode == .display {
+                    if model.displays.isEmpty {
+                        Text("No display is available yet. Allow Screen Recording, then open this sheet again.")
+                            .font(PeloraTheme.label)
+                            .foregroundStyle(PeloraTheme.mute)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        PeloraMenu(
+                            title: "Display",
+                            selection: $displayID,
+                            options: model.displays.map { ($0.displayID, "Display \($0.displayID)") }
+                        )
+                    }
+                }
+
+                if mode == .area {
+                    KitCheckbox(title: "Use a typed size", isOn: $useTypedArea)
+                    if useTypedArea {
+                        PeloraStepper(title: "Width", value: $areaWidth, range: 320...3840, step: 20)
+                        PeloraStepper(title: "Height", value: $areaHeight, range: 240...2160, step: 20)
+                    }
+                }
+
+                if mode == .window {
+                    PeloraStepper(title: "Width", value: $windowWidth, range: 480...3840, step: 20)
+                    PeloraStepper(title: "Height", value: $windowHeight, range: 320...2160, step: 20)
+                    Button("Resize the chosen window") {
+                        model.resizeSelectedWindow(width: windowWidth, height: windowHeight)
+                    }
+                    .buttonStyle(PeloraButtonStyle())
+                    if model.windows.isEmpty {
+                        Text("No window is available yet. Allow Screen Recording, then open this sheet again.")
+                            .font(PeloraTheme.label)
+                            .foregroundStyle(PeloraTheme.mute)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        PeloraMenu(
+                            title: "Window",
+                            selection: $windowID,
+                            options: model.windows.map { ($0.windowID, $0.title ?? "Window") }
+                        )
+                    }
+                }
+
+                if mode == .device {
+                    if devices.isEmpty {
+                        Text("Connect an iPhone or iPad with a cable. Pelora records the device picture. Taps are not stored, so this take has no pointer track.")
+                            .font(PeloraTheme.label)
+                            .foregroundStyle(PeloraTheme.mute)
+                            .fixedSize(horizontal: false, vertical: true)
+                    } else {
+                        PeloraMenu(
+                            title: "Device",
+                            selection: $deviceID,
+                            options: devices.map { ($0.uniqueID, $0.localizedName) }
+                        )
+                    }
+                }
+
+                PeloraToggle(title: "Microphone", isOn: $microphone)
+                if microphone, !microphones.isEmpty {
+                    PeloraMenu(
+                        title: "Microphone",
+                        selection: $microphoneID,
+                        options: microphones.map { ($0.uniqueID, $0.localizedName) }
+                    )
+                    PeloraToggle(title: "Stereo microphone", isOn: $stereo)
+                    Text(String(format: "Level %.0f%%", model.micLevel * 100))
+                        .font(PeloraTheme.caption)
+                        .foregroundStyle(PeloraTheme.mute)
+                }
+                PeloraToggle(title: "Sound from this Mac", isOn: $systemAudio)
+                if systemAudio, !audioApps.isEmpty {
+                    PeloraMenu(
+                        title: "Sound from",
+                        selection: $audioApp,
+                        options: [("", "Every app")] + audioApps.map { ($0.bundleIdentifier, $0.applicationName) }
+                    )
+                }
+                PeloraToggle(title: "Camera", isOn: $camera)
+                if camera {
+                    if !cameras.isEmpty {
+                        PeloraMenu(
+                            title: "Camera",
+                            selection: $cameraID,
+                            options: cameras.map { ($0.uniqueID, $0.localizedName) }
+                        )
+                    }
+                    PeloraMenu(
+                        title: "Camera size",
+                        selection: $cameraHeight,
+                        options: [(720, "720p"), (1080, "1080p"), (2160, "4K")]
+                    )
+                }
+                PeloraToggle(title: "Hide desktop icons", isOn: $hideDesktop)
+                PeloraToggle(title: "Leave notifications out", isOn: $excludeNotifications)
+                PeloraToggle(title: "Show talking points", isOn: $showNotes)
+                PeloraStepperInt(title: "Countdown", value: $countdown, range: 0...5)
+            }
+            .padding(.horizontal, 24)
+            .padding(.bottom, 8)
+            }
             HStack {
                 Button("Cancel") { dismiss() }
+                    .buttonStyle(PeloraButtonStyle())
                 Spacer()
                 Button("Start take") {
                     Task { await start() }
                 }
-                .buttonStyle(PeloraPrimaryButton())
+                .buttonStyle(PeloraButtonStyle(kind: .primary, size: .lg))
                 .keyboardShortcut(.defaultAction)
                 .disabled(!canStart)
+                .accessibilityLabel("Start take")
             }
+            .padding(.horizontal, 24)
+            .padding(.top, 8)
+            .padding(.bottom, 20)
         }
-        .padding(24)
-        .frame(width: 440)
+        .frame(width: 460, height: 620)
         .background(PeloraTheme.paper)
+        .focusEffectDisabled()
         .task {
             await model.refreshSources()
             if let first = model.displays.first {

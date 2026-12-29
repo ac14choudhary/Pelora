@@ -2,16 +2,24 @@ import Foundation
 
 public enum CursorGlyph: String, Codable, Sendable, CaseIterable, Identifiable {
     case arrow
+    case roundedArrow
+    case dot
     case ring
     case pointer
+    case outlineArrow
+    case filledArrow
 
     public var id: String { rawValue }
 
     public var label: String {
         switch self {
-        case .arrow: return "Arrow"
+        case .arrow: return "Classic arrow"
+        case .roundedArrow: return "Rounded arrow"
+        case .dot: return "Dot"
         case .ring: return "Ring"
         case .pointer: return "Hand"
+        case .outlineArrow: return "Outlined arrow"
+        case .filledArrow: return "Filled arrow"
         }
     }
 }
@@ -20,6 +28,7 @@ public enum ClickMark: String, Codable, Sendable, CaseIterable, Identifiable {
     case ring
     case ripple
     case shockwave
+    case spotlight
 
     public var id: String { rawValue }
 
@@ -28,6 +37,7 @@ public enum ClickMark: String, Codable, Sendable, CaseIterable, Identifiable {
         case .ring: return "Ring"
         case .ripple: return "Ripple"
         case .shockwave: return "Shockwave"
+        case .spotlight: return "Highlight"
         }
     }
 }
@@ -157,6 +167,16 @@ public struct FilmFinish: Equatable, Sendable, Codable {
     public var hideSensitive: Bool
     public var faceBlurTakes: [UUID]
     public var transparentBackdrop: Bool
+    public var cursorFill: RGBAColor
+    public var cursorOutline: RGBAColor
+    public var cursorPaint: CursorFill
+    public var cursorShadow: Bool
+    public var cursorShadowStrength: Double
+    public var cursorPress: Bool
+    public var trailLength: Int
+    public var cursorSpotlight: Bool
+    public var spotlightRadius: Double
+    public var autoCursorKind: Bool
 
     public init(
         cursorGlyph: CursorGlyph = .arrow,
@@ -204,7 +224,17 @@ public struct FilmFinish: Equatable, Sendable, Codable {
         splitAxis: SplitAxis = .sideBySide,
         hideSensitive: Bool = false,
         faceBlurTakes: [UUID] = [],
-        transparentBackdrop: Bool = false
+        transparentBackdrop: Bool = false,
+        cursorFill: RGBAColor = RGBAColor(r: 0.995, g: 0.992, b: 0.986),
+        cursorOutline: RGBAColor = .ink,
+        cursorPaint: CursorFill = .filled,
+        cursorShadow: Bool = true,
+        cursorShadowStrength: Double = 0.45,
+        cursorPress: Bool = true,
+        trailLength: Int = 3,
+        cursorSpotlight: Bool = false,
+        spotlightRadius: Double = 0.16,
+        autoCursorKind: Bool = true
     ) {
         self.cursorGlyph = cursorGlyph
         self.clickMark = clickMark
@@ -252,6 +282,16 @@ public struct FilmFinish: Equatable, Sendable, Codable {
         self.hideSensitive = hideSensitive
         self.faceBlurTakes = faceBlurTakes
         self.transparentBackdrop = transparentBackdrop
+        self.cursorFill = cursorFill
+        self.cursorOutline = cursorOutline
+        self.cursorPaint = cursorPaint
+        self.cursorShadow = cursorShadow
+        self.cursorShadowStrength = cursorShadowStrength
+        self.cursorPress = cursorPress
+        self.trailLength = trailLength
+        self.cursorSpotlight = cursorSpotlight
+        self.spotlightRadius = spotlightRadius
+        self.autoCursorKind = autoCursorKind
     }
 
     public static let standard = FilmFinish()
@@ -309,6 +349,16 @@ public struct FilmFinish: Equatable, Sendable, Codable {
         hideSensitive = try container.decodeIfPresent(Bool.self, forKey: .hideSensitive) ?? fallback.hideSensitive
         faceBlurTakes = try container.decodeIfPresent([UUID].self, forKey: .faceBlurTakes) ?? fallback.faceBlurTakes
         transparentBackdrop = try container.decodeIfPresent(Bool.self, forKey: .transparentBackdrop) ?? fallback.transparentBackdrop
+        cursorFill = try container.decodeIfPresent(RGBAColor.self, forKey: .cursorFill) ?? fallback.cursorFill
+        cursorOutline = try container.decodeIfPresent(RGBAColor.self, forKey: .cursorOutline) ?? fallback.cursorOutline
+        cursorPaint = try container.decodeIfPresent(CursorFill.self, forKey: .cursorPaint) ?? fallback.cursorPaint
+        cursorShadow = try container.decodeIfPresent(Bool.self, forKey: .cursorShadow) ?? fallback.cursorShadow
+        cursorShadowStrength = try container.decodeIfPresent(Double.self, forKey: .cursorShadowStrength) ?? fallback.cursorShadowStrength
+        cursorPress = try container.decodeIfPresent(Bool.self, forKey: .cursorPress) ?? fallback.cursorPress
+        trailLength = try container.decodeIfPresent(Int.self, forKey: .trailLength) ?? fallback.trailLength
+        cursorSpotlight = try container.decodeIfPresent(Bool.self, forKey: .cursorSpotlight) ?? fallback.cursorSpotlight
+        spotlightRadius = try container.decodeIfPresent(Double.self, forKey: .spotlightRadius) ?? fallback.spotlightRadius
+        autoCursorKind = try container.decodeIfPresent(Bool.self, forKey: .autoCursorKind) ?? fallback.autoCursorKind
     }
 }
 
@@ -386,7 +436,7 @@ public enum CropMath {
         guard crop != .unit else { return track }
         return CursorTrack(
             samples: track.samples.map {
-                CursorSample(time: $0.time, position: remap($0.position, crop: crop), leftDown: $0.leftDown, rightDown: $0.rightDown)
+                CursorSample(time: $0.time, position: remap($0.position, crop: crop), leftDown: $0.leftDown, rightDown: $0.rightDown, kind: $0.kind)
             },
             clicks: track.clicks.map {
                 ClickEvent(id: $0.id, time: $0.time, position: remap($0.position, crop: crop), button: $0.button, isDown: $0.isDown)

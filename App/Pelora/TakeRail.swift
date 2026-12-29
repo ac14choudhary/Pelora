@@ -3,20 +3,29 @@ import PeloraCore
 
 struct TakeRail: View {
     @Bindable var model: AppModel
+    @State private var hoveringID: UUID?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("Takes")
-                .font(.system(size: 13, weight: .semibold))
+                .font(PeloraTheme.section)
                 .foregroundStyle(PeloraTheme.mute)
                 .padding(.horizontal, 16)
                 .padding(.top, 16)
 
             if model.document.takes.isEmpty {
-                Text("Record a take, then add another. Pelora keeps each take and joins them into one film.")
-                    .font(.system(size: 13))
-                    .foregroundStyle(PeloraTheme.mute)
-                    .padding(.horizontal, 16)
+                KitCard {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("No takes yet")
+                            .font(PeloraTheme.body.weight(.semibold))
+                            .foregroundStyle(PeloraTheme.ink)
+                        Text("Record a take, then add another. Pelora keeps each take and joins them into one film.")
+                            .font(PeloraTheme.label)
+                            .foregroundStyle(PeloraTheme.mute)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.horizontal, 12)
             }
 
             ScrollView {
@@ -25,19 +34,25 @@ struct TakeRail: View {
                         takeCard(clip)
                     }
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, 12)
             }
 
             Spacer()
-            HStack {
+            HStack(spacing: 8) {
                 Button("Earlier") { model.moveSelectedClip(by: -1) }
+                    .buttonStyle(PeloraButtonStyle())
                     .disabled(model.selectedClipID == nil)
+                    .accessibilityLabel("Move take earlier")
                 Button("Later") { model.moveSelectedClip(by: 1) }
+                    .buttonStyle(PeloraButtonStyle())
                     .disabled(model.selectedClipID == nil)
+                    .accessibilityLabel("Move take later")
             }
-            .padding(.horizontal, 16)
+            .padding(.horizontal, 12)
             Button("Add another take") { model.showRecorder = true }
-                .padding(16)
+                .buttonStyle(PeloraButtonStyle(kind: .primary))
+                .padding(12)
+                .accessibilityLabel("Add another take")
         }
         .background(PeloraTheme.paper)
     }
@@ -45,29 +60,36 @@ struct TakeRail: View {
     private func takeCard(_ clip: Clip) -> some View {
         let take = model.document.take(id: clip.takeID)
         let selected = model.selectedClipID == clip.id
+        let hovering = hoveringID == clip.id
         return Button {
             model.selectedClipID = clip.id
             if let index = model.document.timeline.clips.firstIndex(where: { $0.id == clip.id }) {
                 model.playhead = model.document.timeline.outputStart(ofClipAt: index)
             }
         } label: {
-            VStack(alignment: .leading, spacing: 6) {
+            VStack(alignment: .leading, spacing: 4) {
                 Text(take?.name ?? "Take")
                     .font(.system(size: 14, weight: .semibold, design: .serif))
                     .foregroundStyle(PeloraTheme.ink)
-                Text(String(format: "%.1fs  ·  %.2g×", clip.outputDuration, clip.speed))
-                    .font(.system(size: 12))
-                    .foregroundStyle(PeloraTheme.mute)
+                    .lineLimit(1)
+                HStack(spacing: 6) {
+                    KitBadge(text: String(format: "%.1fs", clip.outputDuration), variant: .secondary)
+                    KitBadge(text: String(format: "%.2g×", clip.speed), variant: .outline)
+                }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(12)
-            .background(selected ? PeloraTheme.lagoon.opacity(0.12) : PeloraTheme.card)
-            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .background(selected ? PeloraTheme.lagoon.opacity(0.12) : (hovering ? PeloraTheme.hover : PeloraTheme.card))
+            .clipShape(RoundedRectangle(cornerRadius: PeloraTheme.radiusMedium, style: .continuous))
             .overlay(
-                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                RoundedRectangle(cornerRadius: PeloraTheme.radiusMedium, style: .continuous)
                     .stroke(selected ? PeloraTheme.lagoon : PeloraTheme.line, lineWidth: 1)
             )
         }
         .buttonStyle(.plain)
+        .onHover { hoveringID = $0 ? clip.id : (hoveringID == clip.id ? nil : hoveringID) }
+        .accessibilityLabel(take?.name ?? "Take")
+        .accessibilityValue(selected ? "Selected" : "Not selected")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }

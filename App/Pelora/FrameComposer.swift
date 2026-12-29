@@ -156,7 +156,22 @@ enum FrameComposer {
             if !moment.clip.hideCursor {
                 var style = document.cursorStyle
                 if !smooth { style.smoothing = 0 }
-                drawCursor(
+                if finish.cursorSpotlight {
+                    context.restoreGState()
+                    drawCursorSpotlight(
+                        track: track,
+                        sourceTime: moment.sourceTime,
+                        style: style,
+                        finish: finish,
+                        visible: useGlass ? .unit : visible,
+                        content: CGRect(x: 0, y: 0, width: width, height: height),
+                        context: context
+                    )
+                    context.saveGState()
+                    context.addPath(CGPath(roundedRect: screenContent, cornerWidth: radius, cornerHeight: radius, transform: nil))
+                    context.clip()
+                }
+            drawCursor(
                     track: track,
                     sourceTime: moment.sourceTime,
                     outputTime: outputTime,
@@ -392,84 +407,172 @@ enum FrameComposer {
         }
         guard rendered.opacity > 0.02 else { return }
         let point = map(rendered.position, visible: visible, into: content)
-        let size = 18 * style.size
+        let press = finish.cursorPress && rendered.clickPulse > 0 ? 1 - 0.16 * rendered.clickPulse : 1
+        let size = 18 * style.size * press
         let tilt = finish.cursorTilt ? min(max(rendered.velocity.x * 0.35, -0.35), 0.35) : 0
+        let kind = finish.autoCursorKind ? track.sample(at: sourceTime).kind : nil
 
         if style.motionBlur {
             let speed = rendered.velocity.length
-            if speed > 0.35 {
-                for step in 1...3 {
+            let steps = max(finish.trailLength, 0)
+            if speed > 0.35, steps > 0 {
+                for step in 1...steps {
                     let trail = Vec2(
                         x: rendered.position.x - rendered.velocity.x * 0.012 * Double(step),
                         y: rendered.position.y - rendered.velocity.y * 0.012 * Double(step)
                     )
                     let trailPoint = map(trail, visible: visible, into: content)
-                    drawGlyph(finish.cursorGlyph, at: trailPoint, size: size, opacity: rendered.opacity * 0.18, tilt: tilt, context: context)
+                    drawGlyph(finish: finish, kind: kind, at: trailPoint, size: size, opacity: rendered.opacity * 0.16, tilt: tilt, context: context)
                 }
             }
         }
 
         if style.clickHighlight, rendered.clickPulse > 0 {
-            let rings: Int
-            switch finish.clickMark {
-            case .ring: rings = 1
-            case .ripple: rings = 2
-            case .shockwave: rings = 3
-            }
-            for ring in 0..<rings {
-                let spread = finish.clickMark == .ring ? 1.4 : 1.6 + Double(ring) * 0.75
-                let radius = size * CGFloat(max(finish.clickScale, 0.4)) * (0.8 + (1 - rendered.clickPulse) * spread)
-                let alpha = rendered.clickPulse * (ring == 0 ? 1 : 0.5)
-                context.setStrokeColor(NSColor(
-                    calibratedRed: finish.clickTint.r,
-                    green: finish.clickTint.g,
-                    blue: finish.clickTint.b,
-                    alpha: alpha
-                ).cgColor)
-                context.setLineWidth(finish.clickMark == .shockwave ? 3 : 2)
-                context.strokeEllipse(in: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2))
-            }
+            drawClickMark(finish: finish, at: point, size: size, pulse: rendered.clickPulse, context: context)
         }
 
-        drawGlyph(finish.cursorGlyph, at: point, size: size, opacity: rendered.opacity, tilt: tilt, context: context)
+        drawGlyph(finish: finish, kind: kind, at: point, size: size, opacity: rendered.opacity, tilt: tilt, context: context)
     }
 
-    private static func drawGlyph(_ glyph: CursorGlyph, at point: CGPoint, size: CGFloat, opacity: Double, tilt: Double, context: CGContext) {
+    private static func drawCursorSpotlight(
+        track: CursorTrack,
+        sourceTime: Double,
+        style: CursorStyle,
+        finish: FilmFinish,
+        visible: Rect2,
+        content: CGRect,
+        context: CGContext
+    ) {
+        let rendered = CursorSmoother.render(track: track, style: style, at: sourceTime)
+        let point = map(rendered.position, visible: visible, into: content)
+        let radius = min(content.width, content.height) * CGFloat(min(max(finish.spotlightRadius, 0.06), 0.4))
+        context.saveGState()
+        context.addRect(content)
+        context.addEllipse(in: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2))
+        context.setFillColor(NSColor.black.withAlphaComponent(0.38).cgColor)
+        context.fillPath(using: .evenOdd)
+        context.restoreGState()
+    }
+
+    private static func drawClickMark(finish: FilmFinish, at point: CGPoint, size: CGFloat, pulse: Double, context: CGContext) {
+        let tint = NSColor(calibratedRed: finish.clickTint.r, green: finish.clickTint.g, blue: finish.clickTint.b, alpha: 1)
+        if finish.clickMark == .spotlight {
+            let radius = size * CGFloat(max(finish.clickScale, 0.4)) * (1.1 + (1 - pulse) * 0.8)
+            context.setFillColor(tint.withAlphaComponent(0.28 * pulse).cgColor)
+            context.fillEllipse(in: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2))
+            return
+        }
+        let rings: Int
+        switch finish.clickMark {
+        case .ring: rings = 1
+        case .ripple: rings = 2
+        case .shockwave: rings = 3
+        case .spotlight: rings = 0
+        }
+        for ring in 0..<rings {
+            let spread = finish.clickMark == .ring ? 1.4 : 1.6 + Double(ring) * 0.75
+            let radius = size * CGFloat(max(finish.clickScale, 0.4)) * (0.8 + (1 - pulse) * spread)
+            let alpha = pulse * (ring == 0 ? 1 : 0.5)
+            context.setStrokeColor(tint.withAlphaComponent(alpha).cgColor)
+            context.setLineWidth(finish.clickMark == .shockwave ? 3 : 2)
+            context.strokeEllipse(in: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2))
+        }
+    }
+
+    private static func drawGlyph(
+        finish: FilmFinish,
+        kind: CursorKind?,
+        at point: CGPoint,
+        size: CGFloat,
+        opacity: Double,
+        tilt: Double,
+        context: CGContext
+    ) {
         context.saveGState()
         context.translateBy(x: point.x, y: point.y)
         context.rotate(by: CGFloat(tilt))
         context.translateBy(x: -point.x, y: -point.y)
-        switch glyph {
-        case .arrow:
-            drawArrow(at: point, size: size, opacity: opacity, context: context)
-        case .ring:
+        if finish.cursorShadow {
+            context.setShadow(
+                offset: CGSize(width: 0, height: -1.2),
+                blur: 2.4 + 4 * finish.cursorShadowStrength,
+                color: NSColor.black.withAlphaComponent(0.28 * finish.cursorShadowStrength).cgColor
+            )
+        }
+        let fill = nsColor(finish.cursorFill)
+        let outline = nsColor(finish.cursorOutline)
+        let glyph = finish.cursorGlyph
+        context.setShouldAntialias(true)
+        context.interpolationQuality = .high
+        if let kind, kind != .arrow {
+            drawPath(CursorArt.path(for: kind), hotspot: CursorArt.hotspot(for: kind), at: point, size: size, fill: fill, outline: outline, paint: .filled, opacity: opacity, context: context)
+        } else if glyph == .dot {
             context.setAlpha(opacity)
-            context.setStrokeColor(NSColor.white.cgColor)
-            context.setLineWidth(2)
-            let radius = size * 0.42
+            let radius = size * 0.22
+            context.setFillColor(fill.cgColor)
+            context.fillEllipse(in: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2))
+            context.setStrokeColor(outline.cgColor)
+            context.setLineWidth(1.4)
             context.strokeEllipse(in: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2))
-            context.setFillColor(NSColor.white.withAlphaComponent(0.85).cgColor)
-            context.fillEllipse(in: CGRect(x: point.x - 2.5, y: point.y - 2.5, width: 5, height: 5))
-        case .pointer:
+        } else if glyph == .ring {
             context.setAlpha(opacity)
-            context.translateBy(x: point.x, y: point.y)
-            context.scaleBy(x: 1, y: -1)
-            let path = CGMutablePath()
-            path.move(to: CGPoint(x: size * 0.15, y: 0))
-            path.addLine(to: CGPoint(x: size * 0.15, y: size * 0.72))
-            path.addLine(to: CGPoint(x: size * 0.38, y: size * 0.52))
-            path.addLine(to: CGPoint(x: size * 0.55, y: size * 0.86))
-            path.addLine(to: CGPoint(x: size * 0.72, y: size * 0.78))
-            path.addLine(to: CGPoint(x: size * 0.52, y: size * 0.42))
-            path.addLine(to: CGPoint(x: size * 0.78, y: size * 0.42))
-            path.closeSubpath()
-            context.setFillColor(NSColor.white.cgColor)
-            context.setStrokeColor(NSColor.black.withAlphaComponent(0.7).cgColor)
-            context.setLineWidth(1.2)
-            context.addPath(path)
-            context.drawPath(using: .fillStroke)
+            let radius = size * 0.42
+            context.setStrokeColor(outline.cgColor)
+            context.setLineWidth(max(2.4, size * 0.08))
+            context.strokeEllipse(in: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2))
+            context.setFillColor(fill.cgColor)
+            context.fillEllipse(in: CGRect(x: point.x - 2.5, y: point.y - 2.5, width: 5, height: 5))
+        } else {
+            let paint: CursorFill = (glyph == .outlineArrow) ? .outlined : (glyph == .filledArrow ? .filled : finish.cursorPaint)
+            drawPath(CursorArt.path(for: glyph), hotspot: CursorArt.hotspot(for: glyph), at: point, size: size, fill: fill, outline: outline, paint: paint, opacity: opacity, context: context)
         }
         context.restoreGState()
+    }
+
+    private static func drawPath(
+        _ ops: [CursorPathOp],
+        hotspot: Vec2,
+        at point: CGPoint,
+        size: CGFloat,
+        fill: NSColor,
+        outline: NSColor,
+        paint: CursorFill,
+        opacity: Double,
+        context: CGContext
+    ) {
+        guard !ops.isEmpty else { return }
+        context.setAlpha(opacity)
+        context.saveGState()
+        context.translateBy(x: point.x, y: point.y)
+        context.scaleBy(x: 1, y: -1)
+        let path = CGMutablePath()
+        func mapped(_ value: Vec2) -> CGPoint {
+            CGPoint(x: (value.x - hotspot.x) * size, y: (value.y - hotspot.y) * size)
+        }
+        for op in ops {
+            switch op {
+            case .move(let value):
+                path.move(to: mapped(value))
+            case .line(let value):
+                path.addLine(to: mapped(value))
+            case .quad(let control, let end):
+                path.addQuadCurve(to: mapped(end), control: mapped(control))
+            case .close:
+                path.closeSubpath()
+            }
+        }
+        context.setFillColor(fill.cgColor)
+        context.setStrokeColor(outline.cgColor)
+        context.setLineWidth(paint == .outlined ? max(1.8, size * 0.07) : max(1.1, size * 0.045))
+        context.setLineJoin(.round)
+        context.setLineCap(.round)
+        context.addPath(path)
+        context.drawPath(using: paint == .outlined ? .stroke : .fillStroke)
+        context.restoreGState()
+    }
+
+    private static func nsColor(_ color: RGBAColor) -> NSColor {
+        NSColor(calibratedRed: color.r, green: color.g, blue: color.b, alpha: color.a)
     }
 
     private static func cropped(_ image: CGImage, crop: Rect2) -> CGImage? {
@@ -482,25 +585,6 @@ enum FrameComposer {
             height: max(crop.height, 0.02) * Double(image.height)
         )
         return image.cropping(to: rect.integral)
-    }
-
-    private static func drawArrow(at point: CGPoint, size: CGFloat, opacity: Double, context: CGContext) {
-        context.saveGState()
-        context.setAlpha(opacity)
-        context.translateBy(x: point.x, y: point.y)
-        context.scaleBy(x: 1, y: -1)
-        let path = CGMutablePath()
-        path.move(to: .zero)
-        path.addLine(to: CGPoint(x: 0, y: size))
-        path.addLine(to: CGPoint(x: size * 0.28, y: size * 0.72))
-        path.addLine(to: CGPoint(x: size * 0.62, y: size * 0.72))
-        path.closeSubpath()
-        context.setFillColor(NSColor.white.cgColor)
-        context.setStrokeColor(NSColor.black.withAlphaComponent(0.7).cgColor)
-        context.setLineWidth(1.2)
-        context.addPath(path)
-        context.drawPath(using: .fillStroke)
-        context.restoreGState()
     }
 
     private static func cameraOverlayRect(layout: WebcamLayout, zoomed: Bool, canvas: CGSize) -> CGRect? {

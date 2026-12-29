@@ -24,28 +24,35 @@ struct ShortcutListSheet: View {
     ]
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 12) {
             Text("Pelora shortcuts")
-                .font(.system(size: 24, weight: .semibold, design: .serif))
+                .font(PeloraTheme.title)
+                .foregroundStyle(PeloraTheme.ink)
             Text("These chords work in the editor. Recording chords also work while another app is in front.")
-                .font(.system(size: 12))
+                .font(PeloraTheme.label)
                 .foregroundStyle(PeloraTheme.mute)
+                .fixedSize(horizontal: false, vertical: true)
             ForEach(rows, id: \.0) { row in
                 HStack {
                     Text(row.0)
+                        .font(PeloraTheme.body)
+                        .foregroundStyle(PeloraTheme.ink)
                     Spacer()
                     Text(row.1)
-                        .font(.system(size: 12, design: .monospaced))
+                        .font(PeloraTheme.mono)
                         .foregroundStyle(PeloraTheme.mute)
                 }
+                .accessibilityElement(children: .combine)
             }
             HStack {
                 Spacer()
                 Button("Close") { dismiss() }
+                    .buttonStyle(PeloraButtonStyle(kind: .primary))
             }
         }
         .padding(24)
-        .frame(width: 420)
+        .frame(width: 440)
         .background(PeloraTheme.paper)
+        .focusEffectDisabled()
     }
 }

@@ -13,12 +13,15 @@ public struct CursorSample: Equatable, Sendable, Codable {
     public var position: Vec2
     public var leftDown: Bool
     public var rightDown: Bool
+    /// System cursor shown while recording, when Pelora could read it.
+    public var kind: CursorKind?
 
-    public init(time: Double, position: Vec2, leftDown: Bool = false, rightDown: Bool = false) {
+    public init(time: Double, position: Vec2, leftDown: Bool = false, rightDown: Bool = false, kind: CursorKind? = nil) {
         self.time = time
         self.position = position
         self.leftDown = leftDown
         self.rightDown = rightDown
+        self.kind = kind
     }
 
     public var isDragging: Bool { leftDown || rightDown }
@@ -110,7 +113,8 @@ public struct CursorTrack: Equatable, Sendable, Codable {
             time: time,
             position: Vec2.lerp(a.position, b.position, t),
             leftDown: t < 0.5 ? a.leftDown : b.leftDown,
-            rightDown: t < 0.5 ? a.rightDown : b.rightDown
+            rightDown: t < 0.5 ? a.rightDown : b.rightDown,
+            kind: t < 0.5 ? a.kind : b.kind
         )
     }
 

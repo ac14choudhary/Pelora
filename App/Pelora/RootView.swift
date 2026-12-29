@@ -5,26 +5,30 @@ struct RootView: View {
     @Bindable var model: AppModel
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Divider().overlay(PeloraTheme.line)
-            HStack(spacing: 0) {
-                TakeRail(model: model)
-                    .frame(width: 248)
+        GeometryReader { geo in
+            let compact = geo.size.width < 1240
+            VStack(spacing: 0) {
+                header
                 Divider().overlay(PeloraTheme.line)
-                VStack(spacing: 0) {
-                    StagePreview(model: model)
+                HStack(spacing: 0) {
+                    TakeRail(model: model)
+                        .frame(width: compact ? 200 : 224)
                     Divider().overlay(PeloraTheme.line)
-                    TimelinePane(model: model)
-                        .frame(height: 292)
+                    VStack(spacing: 0) {
+                        StagePreview(model: model)
+                        Divider().overlay(PeloraTheme.line)
+                        TimelinePane(model: model)
+                            .frame(height: compact ? 248 : 272)
+                    }
+                    Divider().overlay(PeloraTheme.line)
+                    InspectorPane(model: model)
+                        .frame(width: compact ? 268 : 292)
                 }
-                Divider().overlay(PeloraTheme.line)
-                InspectorPane(model: model)
-                    .frame(width: 280)
+                statusBar
             }
-            statusBar
         }
         .background(PeloraTheme.paper)
+        .focusEffectDisabled()
         .sheet(isPresented: $model.showRecorder) {
             RecordSheet(model: model)
         }
@@ -41,35 +45,45 @@ struct RootView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 16) {
+        HStack(spacing: 8) {
             Text("Pelora")
-                .font(.system(size: 22, weight: .semibold, design: .serif))
+                .font(PeloraTheme.title)
                 .foregroundStyle(PeloraTheme.ink)
-            TextField("Film name", text: $model.document.name)
-                .textFieldStyle(.plain)
-                .font(.system(size: 14))
-                .frame(maxWidth: 280)
-            Spacer()
+            KitInput(placeholder: "Film name", text: $model.document.name, label: "Film name")
+                .frame(maxWidth: 200)
+            Spacer(minLength: 8)
             if model.isRecording {
                 Text(timeLabel(model.elapsed))
-                    .font(.system(size: 13, weight: .medium, design: .monospaced))
-                    .foregroundStyle(PeloraTheme.clay)
+                    .font(PeloraTheme.mono)
+                    .foregroundStyle(PeloraTheme.clayInk)
                 Button(model.isPaused ? "Resume" : "Pause") { model.togglePause() }
+                    .buttonStyle(PeloraButtonStyle())
                 Button("Finish Take") {
                     Task { await model.finishRecording() }
                 }
-                .buttonStyle(PeloraPrimaryButton())
+                .buttonStyle(PeloraButtonStyle(kind: .primary))
             } else {
                 Button("Import") { model.importVideo() }
+                    .buttonStyle(PeloraButtonStyle(kind: .quiet))
+                    .kitTooltip("Import a video")
+                    .accessibilityLabel("Import")
                 Button("Notes") {
                     model.showNotes = true
                     SpeakerNotesPanel.shared.show(model: model)
                 }
+                .buttonStyle(PeloraButtonStyle(kind: .quiet))
+                .kitTooltip("Speaker notes")
+                .accessibilityLabel("Notes")
                 Button("Commands") { model.showCommandMenu = true }
+                    .buttonStyle(PeloraButtonStyle(kind: .quiet))
+                    .kitTooltip("Find a command")
+                    .accessibilityLabel("Commands")
                 if model.recoveredTakeMessage != nil {
                     Button("Recover take") { model.adoptRecoveredTake() }
+                        .buttonStyle(PeloraButtonStyle())
                 }
                 Button("Open") { model.openProject() }
+                    .buttonStyle(PeloraButtonStyle())
                     .accessibilityLabel("Open")
                 Button("Save") {
                     do {
@@ -80,32 +94,37 @@ struct RootView: View {
                         model.lastError = error.localizedDescription
                     }
                 }
-                    .disabled(model.document.takes.isEmpty)
-                    .accessibilityLabel("Save")
+                .buttonStyle(PeloraButtonStyle())
+                .disabled(model.document.takes.isEmpty)
+                .accessibilityLabel("Save")
                 Button("New Take") { model.showRecorder = true }
-                    .buttonStyle(PeloraPrimaryButton())
+                    .buttonStyle(PeloraButtonStyle(kind: .primary))
                     .accessibilityLabel("New Take")
                 Button("Export") { model.showExporter = true }
+                    .buttonStyle(PeloraButtonStyle())
                     .disabled(model.document.takes.isEmpty)
                     .accessibilityLabel("Export")
             }
         }
-        .padding(.horizontal, 24)
-        .padding(.vertical, 16)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 12)
         .background(PeloraTheme.card)
     }
 
     private var statusBar: some View {
-        HStack {
+        HStack(spacing: 12) {
             Text(model.lastError ?? model.statusMessage)
-                .font(.system(size: 12))
-                .foregroundStyle(model.lastError == nil ? PeloraTheme.mute : PeloraTheme.clay)
-            Spacer()
-            Text("⌃⌥⌘R record   ⌃⌥⌘P pause   ⌃⌥⌘F flag   ⌘K commands")
-                .font(.system(size: 11))
+                .font(PeloraTheme.caption)
+                .foregroundStyle(model.lastError == nil ? PeloraTheme.mute : PeloraTheme.clayInk)
+                .lineLimit(1)
+            Spacer(minLength: 8)
+            Text("⌃⌥⌘R record   ⌃⌥⌘P pause   ⌘K")
+                .font(PeloraTheme.caption)
                 .foregroundStyle(PeloraTheme.mute)
+                .lineLimit(1)
+                .accessibilityLabel("Recording shortcuts")
         }
-        .padding(.horizontal, 24)
+        .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .background(PeloraTheme.card)
     }
@@ -164,19 +183,5 @@ private final class KeyCatcher: NSView {
             self.monitor = nil
         }
         super.removeFromSuperview()
-    }
-}
-
-struct PeloraPrimaryButton: ButtonStyle {
-    @Environment(\.isEnabled) private var isEnabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .font(.system(size: 13, weight: .semibold))
-            .padding(.horizontal, 14)
-            .padding(.vertical, 8)
-            .background(PeloraTheme.lagoon.opacity(isEnabled ? (configuration.isPressed ? 0.82 : 1) : 0.38))
-            .foregroundStyle(.white.opacity(isEnabled ? 1 : 0.8))
-            .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }

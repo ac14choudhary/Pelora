@@ -294,19 +294,35 @@ enum ExportService {
                 }
             }
             if let mic = take.microphoneFile {
-                var micURL = projectDirectory.appendingPathComponent(mic)
-                if document.resolvedFinish.cleanVoice, let cleaned = try? VoiceCleaner.cleanedCopy(of: micURL) {
+                let originalMic = projectDirectory.appendingPathComponent(mic)
+                var micURL = originalMic
+                if document.resolvedFinish.cleanVoice, let cleaned = try? VoiceCleaner.cleanedCopy(of: originalMic) {
                     micURL = cleaned
                 }
-                if let params = try await insertAudio(
-                    from: micURL,
-                    range: sourceRange,
-                    at: cursor,
-                    speed: clip.speed,
-                    volume: clip.volume,
-                    into: composition
-                ) {
-                    mixParameters.append(params)
+                do {
+                    if let params = try await insertAudio(
+                        from: micURL,
+                        range: sourceRange,
+                        at: cursor,
+                        speed: clip.speed,
+                        volume: clip.volume,
+                        into: composition
+                    ) {
+                        mixParameters.append(params)
+                    }
+                } catch {
+                    if micURL != originalMic, let params = try await insertAudio(
+                        from: originalMic,
+                        range: sourceRange,
+                        at: cursor,
+                        speed: clip.speed,
+                        volume: clip.volume,
+                        into: composition
+                    ) {
+                        mixParameters.append(params)
+                    } else {
+                        throw error
+                    }
                 }
             }
             cursor = CMTimeAdd(cursor, CMTime(seconds: clip.outputDuration, preferredTimescale: 600))

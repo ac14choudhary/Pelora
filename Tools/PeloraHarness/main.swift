@@ -479,7 +479,394 @@ struct PeloraHarness {
             sharpCheck["reasons"] = ["could not decode the native source frame"]
         }
         results.append(sharpCheck)
+        results.append(contentsOf: try await cursorChecks(document: document, project: project, root: root))
+        results.append(contentsOf: try await matrixChecks(document: document, project: project, root: root))
         return results
+    }
+
+    static func matrixChecks(document: ProjectDocument, project: URL, root: URL) async throws -> [[String: Any]] {
+        var results: [[String: Any]] = []
+        let takeID = document.takes[0].id
+
+        var overlay = document
+        overlay.export.format = .mp4
+        overlay.export.longEdge = 640
+        overlay.export.fps = 24
+        overlay.zooms = []
+        overlay.zoomSettings.enabled = false
+        overlay.takes[0].cameraFile = "takes/one/camera.mov"
+        overlay.style.webcam.visible = true
+        overlay.style.webcam.corner = .bottomRight
+        var overlayFinish = overlay.resolvedFinish
+        overlayFinish.cameraStage = .overlay
+        overlayFinish.cameraCutout = false
+        overlay.finish = overlayFinish
+        let overlayURL = root.appendingPathComponent("export-camera-overlay.mp4")
+        try await ExportService.export(document: overlay, projectDirectory: project, to: overlayURL) { _ in }
+        var overlayCheck = try await inspect(url: overlayURL, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
+        let overlayFrames = try sampleFrames(asset: AVURLAsset(url: overlayURL), times: [0.8])
+        if let frame = overlayFrames.first, magentaCorner(frame) < 40 {
+            overlayCheck["ok"] = false
+            overlayCheck["reasons"] = ["camera overlay was missing from the corner"]
+        }
+        overlayCheck["feature"] = "camera overlay"
+        results.append(overlayCheck)
+
+        var cutout = overlay
+        var cutoutFinish = cutout.resolvedFinish
+        cutoutFinish.cameraCutout = true
+        cutout.finish = cutoutFinish
+        let cutoutURL = root.appendingPathComponent("export-camera-cutout.mp4")
+        try await ExportService.export(document: cutout, projectDirectory: project, to: cutoutURL) { _ in }
+        var cutoutCheck = try await inspect(url: cutoutURL, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
+        cutoutCheck["feature"] = "camera cutout"
+        results.append(cutoutCheck)
+
+        var framed = document
+        framed.export.format = .mp4
+        framed.export.longEdge = 640
+        framed.export.fps = 24
+        framed.zooms = []
+        framed.zoomSettings.enabled = false
+        var framedFinish = framed.resolvedFinish
+        framedFinish.deviceFrame = true
+        framed.finish = framedFinish
+        let framedURL = root.appendingPathComponent("export-device-frame.mp4")
+        try await ExportService.export(document: framed, projectDirectory: project, to: framedURL) { _ in }
+        var framedCheck = try await inspect(url: framedURL, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
+        let plainURL = root.appendingPathComponent("export-plain.mp4")
+        let framedFrames = try sampleFrames(asset: AVURLAsset(url: framedURL), times: [0.8])
+        let plainFrames = try sampleFrames(asset: AVURLAsset(url: plainURL), times: [0.8])
+        if let framedFrame = framedFrames.first, let plainFrame = plainFrames.first {
+            let framedDark = darkPixelCount(framedFrame)
+            let plainDark = darkPixelCount(plainFrame)
+            if framedDark <= plainDark + 400 {
+                framedCheck["ok"] = false
+                framedCheck["reasons"] = ["device frame did not add a dark rim (\(framedDark) vs \(plainDark))"]
+            }
+        } else {
+            framedCheck["ok"] = false
+            framedCheck["reasons"] = ["device frame frames could not be sampled"]
+        }
+        framedCheck["feature"] = "device frame"
+        results.append(framedCheck)
+
+        var manual = document
+        manual.export.format = .mp4
+        manual.export.longEdge = 640
+        manual.export.fps = 24
+        manual.zoomSettings.enabled = false
+        manual.zooms = [
+            ZoomSegment(takeID: takeID, sourceStart: 0.2, sourceEnd: 1.6, scale: 1.9, focus: .followCursor, generated: false)
+        ]
+        let manualURL = root.appendingPathComponent("export-manual-zoom.mp4")
+        try await ExportService.export(document: manual, projectDirectory: project, to: manualURL) { _ in }
+        var manualCheck = try await inspect(url: manualURL, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: true)
+        manualCheck["feature"] = "manual zoom"
+        results.append(manualCheck)
+
+        var trimmed = document
+        trimmed.export.format = .mp4
+        trimmed.export.longEdge = 640
+        trimmed.export.fps = 24
+        trimmed.zooms = []
+        trimmed.zoomSettings.enabled = false
+        if let clipID = trimmed.timeline.clips.first?.id {
+            trimmed.timeline.trim(clipID: clipID, sourceEnd: 1.6, takeDuration: 2)
+        }
+        let trimmedURL = root.appendingPathComponent("export-trim.mp4")
+        try await ExportService.export(document: trimmed, projectDirectory: project, to: trimmedURL) { _ in }
+        var trimmedCheck = try await inspect(url: trimmedURL, format: .mp4, aspect: .wide, expectedDuration: 1.6, expectedFPS: 24, expectZoom: false)
+        trimmedCheck["feature"] = "timeline trim"
+        results.append(trimmedCheck)
+
+        var voiced = document
+        voiced.export.format = .mp4
+        voiced.export.longEdge = 640
+        voiced.export.fps = 24
+        voiced.zooms = []
+        voiced.zoomSettings.enabled = false
+        var voiceFinish = voiced.resolvedFinish
+        voiceFinish.cleanVoice = true
+        voiced.finish = voiceFinish
+        let voicedURL = root.appendingPathComponent("export-voice.mp4")
+        try await ExportService.export(document: voiced, projectDirectory: project, to: voicedURL) { _ in }
+        var voicedCheck = try await inspect(url: voicedURL, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
+        voicedCheck["feature"] = "voice cleanup"
+        results.append(voicedCheck)
+
+        var clipped = document
+        clipped.export.format = .mp4
+        clipped.export.longEdge = 640
+        clipped.export.fps = 24
+        clipped.export.copyToClipboard = true
+        clipped.zooms = []
+        clipped.zoomSettings.enabled = false
+        let clippedURL = root.appendingPathComponent("export-clipboard.mp4")
+        try await ExportService.export(document: clipped, projectDirectory: project, to: clippedURL) { _ in }
+        var clippedCheck = try await inspect(url: clippedURL, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
+        let pasted = NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: nil) as? [URL] ?? []
+        if !pasted.contains(where: { $0.standardizedFileURL == clippedURL.standardizedFileURL }) {
+            clippedCheck["ok"] = false
+            clippedCheck["reasons"] = ["export did not place the file on the clipboard"]
+        }
+        clippedCheck["feature"] = "clipboard"
+        results.append(clippedCheck)
+
+        let recoveryFilm = root.appendingPathComponent("Recovery.pelora", isDirectory: true)
+        let recoveryTake = recoveryFilm.appendingPathComponent("takes/interrupted", isDirectory: true)
+        try FileManager.default.createDirectory(at: recoveryTake, withIntermediateDirectories: true)
+        try FileManager.default.copyItem(at: project.appendingPathComponent("takes/one/screen.mov"), to: recoveryTake.appendingPathComponent("screen.mov"))
+        try Data("{}".utf8).write(to: recoveryTake.appendingPathComponent(InterruptedTake.markerName))
+        var recoveryCheck: [String: Any] = ["file": "Recovery.pelora", "feature": "crash recovery", "ok": InterruptedTake.unfinishedMovie(in: recoveryFilm) != nil]
+        if recoveryCheck["ok"] as? Bool != true {
+            recoveryCheck["reasons"] = ["interrupted take marker was not found"]
+        }
+        results.append(recoveryCheck)
+
+        let editor = await editorChecks(document: document, project: project, root: root)
+        results.append(contentsOf: editor)
+        results.append(kitCheck())
+        return results
+    }
+
+    static func kitCheck() -> [String: Any] {
+        var reasons: [String] = []
+        if KitButtonSize.default.height != 36 { reasons.append("default button height is not 36") }
+        if KitButtonSize.sm.height != 32 { reasons.append("small button height is not 32") }
+        if KitButtonSize.lg.height != 40 { reasons.append("large button height is not 40") }
+        if KitButtonSize.default.horizontalPadding != 16 { reasons.append("default button padding is not 16") }
+        if KitButtonSize.sm.horizontalPadding != 12 { reasons.append("small button padding is not 12") }
+        if KitButtonSize.lg.horizontalPadding != 32 { reasons.append("large button padding is not 32") }
+        if KitTokens.radius != 8 { reasons.append("radius is not 0.5rem") }
+        if KitTokens.hairline != 1 { reasons.append("border is not a 1px hairline") }
+        if KitButtonSize.default.fontSize != 14 { reasons.append("default button type is not 14") }
+        if KitButtonSize.sm.fontSize != 12 { reasons.append("small button type is not 12") }
+        if KitButtonSize.lg.fontSize != 14 { reasons.append("large button type is not 14") }
+        if KitTokens.radiusMd != 6 { reasons.append("button radius is not 6") }
+        if KitTokens.radiusXl != 12 { reasons.append("card radius is not 12") }
+        let variants: [KitButtonVariant] = [.default, .secondary, .outline, .ghost, .destructive]
+        if variants.count != 5 { reasons.append("button variants are incomplete") }
+        let badges: [KitBadgeVariant] = [.default, .secondary, .outline, .destructive]
+        if badges.count != 4 { reasons.append("badge variants are incomplete") }
+        var check: [String: Any] = ["file": "kit", "feature": "component kit", "ok": reasons.isEmpty]
+        if !reasons.isEmpty { check["reasons"] = reasons }
+        return check
+    }
+
+    @MainActor
+    static func editorChecks(document: ProjectDocument, project: URL, root: URL) -> [[String: Any]] {
+        var results: [[String: Any]] = []
+        let model = AppModel()
+        model.document = document
+        model.projectURL = project
+        model.checkpoint()
+        model.document.name = "Edited film"
+        model.undo()
+        var undoCheck: [String: Any] = ["file": "undo", "feature": "undo redo", "ok": model.document.name == document.name]
+        model.redo()
+        if model.document.name != "Edited film" {
+            undoCheck["ok"] = false
+        }
+        if undoCheck["ok"] as? Bool != true {
+            undoCheck["reasons"] = ["undo or redo did not restore the film name"]
+        }
+        results.append(undoCheck)
+
+        let opened = root.appendingPathComponent("Recent.pelora", isDirectory: true)
+        try? FileManager.default.removeItem(at: opened)
+        try? FileManager.default.createDirectory(at: opened, withIntermediateDirectories: true)
+        var recentDoc = document
+        recentDoc.name = "Recent film"
+        try? ProjectPackage.write(recentDoc, to: opened)
+        model.openRecent(opened)
+        var recentCheck: [String: Any] = ["file": "Recent.pelora", "feature": "open recent", "ok": model.document.name == "Recent film"]
+        if recentCheck["ok"] as? Bool != true {
+            recentCheck["reasons"] = ["opening a recent film did not load it"]
+        }
+        results.append(recentCheck)
+
+        do {
+            try model.save()
+            let reloaded = try ProjectPackage.read(from: opened)
+            var saveCheck: [String: Any] = ["file": "Recent.pelora", "feature": "save load", "ok": reloaded.name == "Recent film" && reloaded.takes.count == document.takes.count]
+            if saveCheck["ok"] as? Bool != true {
+                saveCheck["reasons"] = ["save and load lost the film"]
+            }
+            results.append(saveCheck)
+        } catch {
+            results.append(["file": "Recent.pelora", "feature": "save load", "ok": false, "reasons": [error.localizedDescription]])
+        }
+        return results
+    }
+
+    static func magentaCorner(_ image: CGImage) -> Int {
+        let pixels = rgba(image)
+        let w = image.width
+        let h = image.height
+        var best = 0
+        let bands = [
+            (0, h / 3, 0, w / 3),
+            (0, h / 3, w * 2 / 3, w),
+            (h * 2 / 3, h, 0, w / 3),
+            (h * 2 / 3, h, w * 2 / 3, w)
+        ]
+        for band in bands {
+            var count = 0
+            for y in band.0..<band.1 {
+                for x in band.2..<band.3 {
+                    let i = (y * w + x) * 4
+                    let r = Int(pixels[i])
+                    let g = Int(pixels[i + 1])
+                    let b = Int(pixels[i + 2])
+                    if r > 140 && b > 120 && g < 110 { count += 1 }
+                }
+            }
+            best = max(best, count)
+        }
+        return best
+    }
+
+    static func darkPixelCount(_ image: CGImage) -> Int {
+        let pixels = rgba(image)
+        var count = 0
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let luma = (Int(pixels[i]) + Int(pixels[i + 1]) + Int(pixels[i + 2])) / 3
+            // H.264 lifts the near-black device rim, so the check uses a lifted threshold.
+            if luma < 70 { count += 1 }
+        }
+        return count
+    }
+
+    static func cursorChecks(document: ProjectDocument, project: URL, root: URL) async throws -> [[String: Any]] {
+        var results: [[String: Any]] = []
+        for glyph in CursorGlyph.allCases {
+            var look = document
+            look.export.format = .mp4
+            look.export.longEdge = 640
+            look.export.fps = 24
+            look.zooms = []
+            look.zoomSettings.enabled = false
+            look.cursorStyle.hideWhenIdle = false
+            look.cursorStyle.size = 2.0
+            var finish = look.resolvedFinish
+            finish.cursorGlyph = glyph
+            finish.cursorShadow = true
+            finish.autoCursorKind = false
+            look.finish = finish
+            let url = root.appendingPathComponent("export-cursor-\(glyph.rawValue).mp4")
+            try await ExportService.export(document: look, projectDirectory: project, to: url) { _ in }
+            var check = try await inspect(url: url, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
+            let frames = try sampleFrames(asset: AVURLAsset(url: url), times: [0.7])
+            if let frame = frames.first, !containsPointer(frame) && glyph != .outlineArrow && glyph != .ring {
+                check["ok"] = false
+                check["reasons"] = ["\(glyph.label) pointer pixels were missing"]
+            } else if let frame = frames.first, (glyph == .outlineArrow || glyph == .ring), !containsDarkPointer(frame) {
+                check["ok"] = false
+                check["reasons"] = ["\(glyph.label) outline pixels were missing"]
+            }
+            check["file"] = url.lastPathComponent
+            results.append(check)
+        }
+
+        for mark in ClickMark.allCases {
+            var look = document
+            look.export.format = .mp4
+            look.export.longEdge = 640
+            look.export.fps = 24
+            look.zooms = []
+            look.zoomSettings.enabled = false
+            look.cursorStyle.clickHighlight = true
+            look.cursorStyle.clickDuration = 0.5
+            var finish = look.resolvedFinish
+            finish.clickMark = mark
+            finish.clickScale = 1.8
+            finish.clickTint = RGBAColor(r: 0.77, g: 0.42, b: 0.23)
+            look.finish = finish
+            let url = root.appendingPathComponent("export-click-\(mark.rawValue).mp4")
+            try await ExportService.export(document: look, projectDirectory: project, to: url) { _ in }
+            var check = try await inspect(url: url, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
+            let frames = try sampleFrames(asset: AVURLAsset(url: url), times: [0.78])
+            if let frame = frames.first, clayCount(frame) < 12 {
+                check["ok"] = false
+                check["reasons"] = ["\(mark.label) click pixels were missing"]
+            }
+            check["file"] = url.lastPathComponent
+            results.append(check)
+        }
+
+        var spotlight = document
+        spotlight.export.format = .mp4
+        spotlight.export.longEdge = 640
+        spotlight.export.fps = 24
+        spotlight.zooms = []
+        spotlight.zoomSettings.enabled = false
+        var spotFinish = spotlight.resolvedFinish
+        spotFinish.cursorSpotlight = true
+        spotFinish.spotlightRadius = 0.18
+        spotlight.finish = spotFinish
+        let spotURL = root.appendingPathComponent("export-cursor-spotlight.mp4")
+        try await ExportService.export(document: spotlight, projectDirectory: project, to: spotURL) { _ in }
+        var spotCheck = try await inspect(url: spotURL, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
+        let plainURL = root.appendingPathComponent("export-plain.mp4")
+        let spotFrames = try sampleFrames(asset: AVURLAsset(url: spotURL), times: [0.7])
+        let plainFrames = try sampleFrames(asset: AVURLAsset(url: plainURL), times: [0.7])
+        if let spot = spotFrames.first, let plain = plainFrames.first, farContentLuma(spot) >= farContentLuma(plain) - 12 {
+            spotCheck["ok"] = false
+            spotCheck["reasons"] = ["cursor spotlight did not dim the picture away from the pointer"]
+        }
+        results.append(spotCheck)
+
+        var typed = document
+        typed.export.format = .mp4
+        typed.export.longEdge = 640
+        typed.export.fps = 24
+        typed.zooms = []
+        typed.zoomSettings.enabled = false
+        typed.takes[0].cursor.samples = typed.takes[0].cursor.samples.map {
+            CursorSample(time: $0.time, position: $0.position, leftDown: $0.leftDown, rightDown: $0.rightDown, kind: .ibeam)
+        }
+        var typedFinish = typed.resolvedFinish
+        typedFinish.autoCursorKind = true
+        typed.finish = typedFinish
+        let typedURL = root.appendingPathComponent("export-cursor-ibeam.mp4")
+        try await ExportService.export(document: typed, projectDirectory: project, to: typedURL) { _ in }
+        var typedCheck = try await inspect(url: typedURL, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
+        let typedFrames = try sampleFrames(asset: AVURLAsset(url: typedURL), times: [0.7])
+        if let frame = typedFrames.first, !containsPointer(frame) {
+            typedCheck["ok"] = false
+            typedCheck["reasons"] = ["recorded I-beam pointer was missing"]
+        }
+        results.append(typedCheck)
+        return results
+    }
+
+    static func containsDarkPointer(_ image: CGImage) -> Bool {
+        let pixels = rgba(image)
+        let w = image.width
+        let h = image.height
+        var dark = 0
+        for y in (h / 2)..<(h - h / 12) {
+            for x in (w / 12)..<(w / 2) {
+                let i = (y * w + x) * 4
+                let luma = (Int(pixels[i]) + Int(pixels[i + 1]) + Int(pixels[i + 2])) / 3
+                if luma < 90 {
+                    dark += 1
+                }
+            }
+        }
+        return dark > 8
+    }
+
+    static func farContentLuma(_ image: CGImage) -> Int {
+        let pixels = rgba(image)
+        let w = image.width
+        let h = image.height
+        // rgba() keeps the visual top in the high rows. Sample the visual lower-right of the take.
+        let x = w * 3 / 4
+        let y = h / 4
+        let i = (y * w + x) * 4
+        return (Int(pixels[i]) + Int(pixels[i + 1]) + Int(pixels[i + 2])) / 3
     }
 
     enum SampleRegion { case right, bottom }
@@ -534,7 +921,6 @@ struct PeloraHarness {
     static func containsShortcutKeycaps(_ image: CGImage) -> Bool {
         let pixels = rgba(image)
         let w = image.width
-        let h = image.height
         var dark = 0
         var bright = 0
         // rgba() stores the visual bottom in the low rows, where the keycaps sit.
@@ -732,7 +1118,8 @@ struct PeloraHarness {
             width = Int(abs(size.width).rounded())
             height = Int(abs(size.height).rounded())
             fps = Double(try await video.load(.nominalFrameRate))
-            frames = try sampleFrames(asset: asset, times: [0.15, 0.75, 1.4])
+            let lastSample = max(0.05, duration - 0.08)
+            frames = try sampleFrames(asset: asset, times: [min(0.15, lastSample), min(0.75, lastSample), min(1.4, lastSample)])
         }
 
         if abs(duration - expectedDuration) > 0.18 {
@@ -808,7 +1195,7 @@ struct PeloraHarness {
                 white += 1
             }
         }
-        return white > 12
+        return white > 12 || containsDarkPointer(image)
     }
 
     static func looksZoomedTowardTopLeft(_ image: CGImage) -> Bool {

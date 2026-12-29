@@ -8,6 +8,7 @@ struct PeloraApp: App {
     var body: some Scene {
         WindowGroup("Pelora") {
             RootView(model: model)
+                .preferredColorScheme(.light)
                 .frame(minWidth: 980, minHeight: 640)
                 .onAppear {
                     model.bootstrap()
@@ -19,7 +20,7 @@ struct PeloraApp: App {
                     model.handleOpenURL(url)
                 }
         }
-        .defaultSize(width: 1180, height: 740)
+        .defaultSize(width: 1260, height: 760)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("New Take…") { model.showRecorder = true }
@@ -122,8 +123,8 @@ private func fitWindowToVisibleScreen() {
           let screen = window.screen ?? NSScreen.main else { return }
     let visible = screen.visibleFrame.insetBy(dx: 12, dy: 12)
     var frame = window.frame
-    frame.size.width = min(max(frame.size.width, 980), visible.width)
-    frame.size.height = min(max(frame.size.height, 640), visible.height)
+    frame.size.width = min(max(visible.width, 980), visible.width)
+    frame.size.height = min(max(visible.height, 640), visible.height)
     frame.origin.x = visible.midX - frame.width / 2
     frame.origin.y = visible.midY - frame.height / 2
     window.setFrame(frame, display: true)

@@ -124,12 +124,31 @@ final class CursorEventRecorder: @unchecked Sendable {
         let point = normalized(location)
         let time = clock.now()
         lock.lock()
-        if let last = samples.last, time - last.time < 1.0 / 120.0, last.position.distance(to: point) < 0.0004 {
+        let kind = Self.currentKind()
+        if let last = samples.last, time - last.time < 1.0 / 120.0, last.position.distance(to: point) < 0.0004, last.kind == kind {
             lock.unlock()
             return
         }
-        samples.append(CursorSample(time: time, position: point, leftDown: leftDown, rightDown: rightDown))
+        samples.append(CursorSample(time: time, position: point, leftDown: leftDown, rightDown: rightDown, kind: kind))
         lock.unlock()
+    }
+
+    /// Reads the system pointer that was showing, when AppKit can name it.
+    private static func currentKind() -> CursorKind {
+        guard let cursor = NSCursor.currentSystem else { return .arrow }
+        if matches(cursor, NSCursor.iBeam) || matches(cursor, NSCursor.iBeamCursorForVerticalLayout) {
+            return .ibeam
+        }
+        if matches(cursor, NSCursor.pointingHand) { return .pointingHand }
+        if matches(cursor, NSCursor.crosshair) { return .crosshair }
+        if matches(cursor, NSCursor.openHand) { return .openHand }
+        if matches(cursor, NSCursor.closedHand) { return .closedHand }
+        return .arrow
+    }
+
+    private static func matches(_ cursor: NSCursor, _ known: NSCursor) -> Bool {
+        if cursor === known { return true }
+        return cursor.hotSpot == known.hotSpot && cursor.image.size == known.image.size
     }
 
     private func recordClick(button: PointerButton, isDown: Bool, event: CGEvent, clock: RecordingClock) {

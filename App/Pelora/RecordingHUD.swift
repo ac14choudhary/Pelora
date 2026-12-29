@@ -9,7 +9,7 @@ final class RecordingHUD {
     func show(model: AppModel) {
         hide()
         let panel = NSPanel(
-            contentRect: NSRect(x: 0, y: 0, width: 420, height: 64),
+            contentRect: NSRect(x: 0, y: 0, width: 460, height: 64),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -21,7 +21,7 @@ final class RecordingHUD {
         panel.contentView = NSHostingView(rootView: RecordingHUDView(model: model))
         if let screen = NSScreen.main {
             let frame = screen.visibleFrame
-            panel.setFrameOrigin(NSPoint(x: frame.midX - 210, y: frame.minY + 24))
+            panel.setFrameOrigin(NSPoint(x: frame.midX - 230, y: frame.minY + 24))
         }
         panel.orderFrontRegardless()
         self.panel = panel
@@ -46,14 +46,18 @@ private struct RecordingHUDView: View {
                 .foregroundStyle(PeloraTheme.ink)
             Spacer()
             Button(model.isPaused ? "Resume" : "Pause") { model.togglePause() }
+                .buttonStyle(PeloraButtonStyle())
             Button("Finish") { Task { await model.finishRecording() } }
+                .buttonStyle(PeloraButtonStyle(kind: .primary))
             Button("Restart") { Task { await model.restartRecording() } }
+                .buttonStyle(PeloraButtonStyle())
             Button("Discard") { Task { await model.discardRecording() } }
+                .buttonStyle(PeloraButtonStyle(kind: .quiet))
         }
         .padding(.horizontal, 14)
-        .frame(width: 420, height: 52)
+        .frame(width: 460, height: 52)
         .background(PeloraTheme.card)
-        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: PeloraTheme.radiusMedium, style: .continuous))
     }
 
     private var label: String {
