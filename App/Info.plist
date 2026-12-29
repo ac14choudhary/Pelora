@@ -30,5 +30,16 @@
 	<string>Pelora turns narration into captions on this Mac. The audio stays on the machine.</string>
 	<key>NSScreenCaptureUsageDescription</key>
 	<string>Pelora records the display, a window, or an area you choose. The system pointer is left out of the picture and stored separately.</string>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>app.pelora.studio</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>pelora</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>

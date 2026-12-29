@@ -54,6 +54,7 @@ public struct ZoomSettings: Equatable, Sendable, Codable {
     public var groupGap: Double
     public var proximity: Double
     public var ease: Double
+    public var instant: Bool
 
     public init(
         enabled: Bool = true,
@@ -62,7 +63,8 @@ public struct ZoomSettings: Equatable, Sendable, Codable {
         leadOut: Double = 1.45,
         groupGap: Double = 2.4,
         proximity: Double = 0.22,
-        ease: Double = 0.42
+        ease: Double = 0.42,
+        instant: Bool = false
     ) {
         self.enabled = enabled
         self.scale = scale
@@ -71,6 +73,19 @@ public struct ZoomSettings: Equatable, Sendable, Codable {
         self.groupGap = groupGap
         self.proximity = proximity
         self.ease = ease
+        self.instant = instant
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        enabled = try container.decodeIfPresent(Bool.self, forKey: .enabled) ?? true
+        scale = try container.decodeIfPresent(Double.self, forKey: .scale) ?? 1.85
+        leadIn = try container.decodeIfPresent(Double.self, forKey: .leadIn) ?? 0.75
+        leadOut = try container.decodeIfPresent(Double.self, forKey: .leadOut) ?? 1.45
+        groupGap = try container.decodeIfPresent(Double.self, forKey: .groupGap) ?? 2.4
+        proximity = try container.decodeIfPresent(Double.self, forKey: .proximity) ?? 0.22
+        ease = try container.decodeIfPresent(Double.self, forKey: .ease) ?? 0.42
+        instant = try container.decodeIfPresent(Bool.self, forKey: .instant) ?? false
     }
 }
 
@@ -157,7 +172,7 @@ public enum ZoomEngine {
             return .identity
         }
 
-        let scale = easedScale(segment: segment, time: sourceTime, ease: settings.ease)
+        let scale = easedScale(segment: segment, time: sourceTime, ease: settings.instant ? 0.02 : settings.ease)
         let target: Vec2
         switch segment.focus {
         case .followCursor:

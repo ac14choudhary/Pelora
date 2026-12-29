@@ -3,8 +3,13 @@ import CoreImage
 import CoreVideo
 import Foundation
 import PeloraCore
+import Vision
 
 enum FrameComposer {
+    private static func ciContext() -> CIContext {
+        CIContext(options: [.useSoftwareRenderer: false])
+    }
+
     static func render(
         screen: CGImage,
         camera: CGImage?,
@@ -29,8 +34,14 @@ enum FrameComposer {
             space: colorSpace,
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
+        context.interpolationQuality = .high
 
-        drawBackground(document.style.background, image: backgroundImage, in: context, size: canvas)
+        let finish = document.resolvedFinish
+        if finish.transparentBackdrop && document.export.format == .prores && document.export.proresProfile.keepsAlpha {
+            context.clear(CGRect(origin: .zero, size: canvas))
+        } else {
+            drawBackground(document.style.background, image: backgroundImage, blur: finish.backgroundBlur, in: context, size: canvas)
+        }
 
         let pad = document.style.padding * min(canvas.width, canvas.height)
         let inset = document.style.inset * min(canvas.width, canvas.height)
@@ -43,10 +54,12 @@ enum FrameComposer {
         let radius = document.style.cornerRadius * min(content.width, content.height)
 
         if document.style.shadow > 0.01 {
+            let radians = finish.shadowAngle * .pi / 180
+            let distance = finish.shadowDistance * document.style.shadow
             context.saveGState()
             context.setShadow(
-                offset: CGSize(width: 0, height: -10),
-                blur: 28 * document.style.shadow,
+                offset: CGSize(width: cos(radians) * distance, height: -sin(radians) * distance),
+                blur: (16 + 28 * finish.shadowSoftness) * document.style.shadow,
                 color: NSColor.black.withAlphaComponent(0.28 * document.style.shadow).cgColor
             )
             context.setFillColor(NSColor.black.cgColor)
@@ -55,83 +68,236 @@ enum FrameComposer {
             context.restoreGState()
         }
 
+        let crop = CropMath.clamped(finish.crop)
+        let picture = cropped(screen, crop: crop) ?? screen
+        let track = CropMath.remap(take.cursor, crop: crop)
+        var zoomSettings = document.zoomSettings
+        if finish.instantZoom { zoomSettings.instant = true }
         let zooms = document.zooms.filter { $0.takeID == take.id }
         let pose = ZoomEngine.pose(
             at: moment.sourceTime,
-            track: take.cursor,
+            track: track,
             segments: zooms,
-            settings: document.zoomSettings
+            settings: zoomSettings
         )
         let visible = ZoomEngine.visibleRect(for: pose)
-
-        context.saveGState()
-        context.addPath(CGPath(roundedRect: content, cornerWidth: radius, cornerHeight: radius, transform: nil))
-        context.clip()
-        // CGImage cropping uses a top-left origin, matching capture-space zoom rects.
-        let source = CGRect(
-            x: visible.x * CGFloat(screen.width),
-            y: visible.y * CGFloat(screen.height),
-            width: visible.width * CGFloat(screen.width),
-            height: visible.height * CGFloat(screen.height)
-        )
-        if let cropped = screen.cropping(to: source.integral) {
-            context.draw(cropped, in: content)
+        let stage = document.cameraStage(atOutputTime: outputTime)
+        let axis = document.splitAxis(atOutputTime: outputTime)
+        let preparedCamera = camera.map { prepared($0, finish: finish) }
+        let screenContent: CGRect
+        if stage == .split, preparedCamera != nil, axis == .stacked {
+            screenContent = CGRect(x: content.minX, y: content.minY + content.height * 0.40, width: content.width, height: content.height * 0.60)
+        } else if stage == .split, preparedCamera != nil {
+            screenContent = CGRect(x: content.minX, y: content.minY, width: content.width * 0.58, height: content.height)
         } else {
-            context.draw(screen, in: content)
+            screenContent = content
         }
 
-        if !moment.clip.hideCursor {
-            drawCursor(
-                take: take,
-                sourceTime: moment.sourceTime,
-                style: document.cursorStyle,
-                visible: visible,
-                content: content,
+        if finish.deviceFrame {
+            context.saveGState()
+            context.setStrokeColor(NSColor(calibratedWhite: 0.12, alpha: 0.92).cgColor)
+            context.setLineWidth(max(6, min(content.width, content.height) * 0.018))
+            context.addPath(CGPath(roundedRect: content.insetBy(dx: -5, dy: -5), cornerWidth: radius + 6, cornerHeight: radius + 6, transform: nil))
+            context.strokePath()
+            context.restoreGState()
+        }
+
+        if stage != .full || preparedCamera == nil {
+            context.saveGState()
+            context.addPath(CGPath(roundedRect: screenContent, cornerWidth: radius, cornerHeight: radius, transform: nil))
+            context.clip()
+            let source = CGRect(
+                x: visible.x * CGFloat(picture.width),
+                y: visible.y * CGFloat(picture.height),
+                width: visible.width * CGFloat(picture.width),
+                height: visible.height * CGFloat(picture.height)
+            )
+            let useGlass = finish.focusGlass
+            if useGlass {
+                context.draw(picture, in: screenContent)
+                let pointer = CropMath.remap(track.sample(at: moment.sourceTime).position, crop: .unit)
+                drawFocusGlass(
+                    picture: picture,
+                    pointer: pointer,
+                    content: screenContent,
+                    size: finish.loupeSize,
+                    strength: finish.loupeStrength,
+                    context: context
+                )
+            } else {
+                if document.cursorStyle.motionBlur, pose.scale > 1.02 {
+                    let earlier = ZoomEngine.pose(
+                        at: max(0, moment.sourceTime - 1.0 / 30.0),
+                        track: track,
+                        segments: zooms,
+                        settings: zoomSettings
+                    )
+                    let earlierVisible = ZoomEngine.visibleRect(for: earlier)
+                    let earlierSource = CGRect(
+                        x: earlierVisible.x * CGFloat(picture.width),
+                        y: earlierVisible.y * CGFloat(picture.height),
+                        width: earlierVisible.width * CGFloat(picture.width),
+                        height: earlierVisible.height * CGFloat(picture.height)
+                    )
+                    if let ghost = picture.cropping(to: earlierSource.integral) {
+                        context.setAlpha(0.28)
+                        drawSharp(ghost, in: screenContent, context: context)
+                        context.setAlpha(1)
+                    }
+                }
+                if let croppedFrame = picture.cropping(to: source.integral) {
+                    drawSharp(croppedFrame, in: screenContent, context: context)
+                } else {
+                    context.draw(picture, in: screenContent)
+                }
+            }
+
+            let smooth = finish.smoothingEnabled(for: moment.clip.id)
+            if !moment.clip.hideCursor {
+                var style = document.cursorStyle
+                if !smooth { style.smoothing = 0 }
+                drawCursor(
+                    track: track,
+                    sourceTime: moment.sourceTime,
+                    outputTime: outputTime,
+                    duration: document.timeline.outputDuration,
+                    style: style,
+                    finish: finish,
+                    visible: useGlass ? .unit : visible,
+                    content: screenContent,
+                    context: context
+                )
+            }
+
+            for mask in document.masks where mask.takeID == take.id && mask.contains(sourceTime: moment.sourceTime) {
+                if mask.label == "face-camera" { continue }
+                if mask.label == "face", !finish.faceBlurTakes.contains(take.id) { continue }
+                if mask.blur == true, mask.label != "face", mask.label != "manual", !finish.hideSensitive { continue }
+                let mapped = CropMath.remap(Vec2(x: mask.rect.x, y: mask.rect.y), crop: crop)
+                let mappedEnd = CropMath.remap(Vec2(x: mask.rect.maxX, y: mask.rect.maxY), crop: crop)
+                let rect = map(
+                    Rect2(x: mapped.x, y: mapped.y, width: mappedEnd.x - mapped.x, height: mappedEnd.y - mapped.y),
+                    visible: useGlass ? .unit : visible,
+                    into: screenContent
+                )
+                if mask.highlight == true {
+                    context.saveGState()
+                    context.setFillColor(NSColor.black.withAlphaComponent(0.42).cgColor)
+                    context.addRect(screenContent)
+                    context.addRect(rect)
+                    context.fillPath(using: .evenOdd)
+                    context.restoreGState()
+                } else if mask.blur == true {
+                    blurRegion(rect, canvas: canvas, context: context)
+                } else {
+                    context.setFillColor(NSColor(calibratedWhite: 0.12, alpha: 0.82).cgColor)
+                    context.fill(rect)
+                }
+            }
+
+            drawAnnotations(
+                finish.annotations.filter { $0.takeID == take.id && $0.contains(sourceTime: moment.sourceTime) },
+                crop: crop,
+                visible: useGlass ? .unit : visible,
+                content: screenContent,
                 context: context
             )
+            context.restoreGState()
         }
-
-        for mask in document.masks where mask.takeID == take.id && mask.contains(sourceTime: moment.sourceTime) {
-            let rect = map(mask.rect, visible: visible, into: content)
-            context.setFillColor(NSColor(calibratedWhite: 0.12, alpha: 0.82).cgColor)
-            context.fill(rect)
-        }
-        context.restoreGState()
 
         let webcam = document.webcamLayout(atOutputTime: outputTime)
-        if webcam.visible, let camera {
-            drawCamera(camera, layout: webcam, zoomed: pose.scale > 1.05, canvas: canvas, context: context)
+        if let preparedCamera, stage == .full {
+            context.saveGState()
+            context.addPath(CGPath(roundedRect: content, cornerWidth: radius, cornerHeight: radius, transform: nil))
+            context.clip()
+            if webcam.mirrored {
+                context.translateBy(x: content.midX, y: content.midY)
+                context.scaleBy(x: -1, y: 1)
+                context.translateBy(x: -content.midX, y: -content.midY)
+            }
+            context.draw(preparedCamera, in: content)
+            context.restoreGState()
+            drawCameraFaces(
+                document: document,
+                take: take,
+                sourceTime: moment.sourceTime,
+                cameraRect: content,
+                mirrored: webcam.mirrored,
+                context: context,
+                canvas: canvas
+            )
+        } else if let preparedCamera, stage == .split {
+            let cameraRect: CGRect
+            if axis == .stacked {
+                cameraRect = CGRect(x: content.minX, y: content.minY, width: content.width, height: content.height * 0.40)
+            } else {
+                cameraRect = CGRect(
+                    x: content.minX + content.width * 0.60,
+                    y: content.minY,
+                    width: content.width * 0.40,
+                    height: content.height
+                )
+            }
+            context.saveGState()
+            context.addPath(CGPath(roundedRect: cameraRect, cornerWidth: radius, cornerHeight: radius, transform: nil))
+            context.clip()
+            context.draw(preparedCamera, in: cameraRect)
+            context.restoreGState()
+            drawCameraFaces(
+                document: document,
+                take: take,
+                sourceTime: moment.sourceTime,
+                cameraRect: cameraRect,
+                mirrored: false,
+                context: context,
+                canvas: canvas
+            )
+        } else if webcam.visible, let preparedCamera, stage == .overlay {
+            drawCamera(preparedCamera, layout: webcam, zoomed: pose.scale > 1.05, canvas: canvas, context: context)
+            if let cameraRect = cameraOverlayRect(layout: webcam, zoomed: pose.scale > 1.05, canvas: canvas) {
+                drawCameraFaces(
+                    document: document,
+                    take: take,
+                    sourceTime: moment.sourceTime,
+                    cameraRect: cameraRect,
+                    mirrored: webcam.mirrored,
+                    context: context,
+                    canvas: canvas
+                )
+            }
         }
 
         if document.style.showShortcuts {
-            drawShortcut(take: take, sourceTime: moment.sourceTime, canvas: canvas, context: context)
+            drawShortcut(take: take, sourceTime: moment.sourceTime, canvas: canvas, finish: finish, context: context)
         }
         if document.style.showCaptions, let cue = CaptionEditor.cue(at: moment.sourceTime, takeID: take.id, cues: document.captions) {
-            drawCaption(cue.text, canvas: canvas, context: context)
+            drawCaption(cue.text, canvas: canvas, finish: finish, context: context)
+        }
+        if finish.socialGuide {
+            drawSocialGuide(canvas: canvas, context: context)
         }
 
         return context.makeImage()
     }
 
-    private static func drawBackground(_ style: BackgroundStyle, image backgroundImage: CGImage?, in context: CGContext, size: CGSize) {
+    private static func drawBackground(_ style: BackgroundStyle, image backgroundImage: CGImage?, blur: Double, in context: CGContext, size: CGSize) {
+        let drawn: CGImage?
         switch style.kind {
         case .solid:
             context.setFillColor(style.solid.cgColor)
             context.fill(CGRect(origin: .zero, size: size))
+            drawn = blur > 0.02 ? context.makeImage() : nil
         case .gradient:
             let colors = [style.gradientStart.cgColor, style.gradientEnd.cgColor] as CFArray
             if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
-                context.drawLinearGradient(
-                    gradient,
-                    start: .zero,
-                    end: CGPoint(x: size.width, y: size.height),
-                    options: []
-                )
+                context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: size.width, y: size.height), options: [])
             }
+            drawn = blur > 0.02 ? context.makeImage() : nil
         case .image:
             if let backgroundImage {
                 context.draw(backgroundImage, in: CGRect(origin: .zero, size: size))
-                return
+                drawn = blur > 0.02 ? context.makeImage() : nil
+                break
             }
             fallthrough
         case .generated:
@@ -139,21 +305,95 @@ enum FrameComposer {
             if let image = image(from: pixels, width: Int(size.width), height: Int(size.height)) {
                 context.draw(image, in: CGRect(origin: .zero, size: size))
             }
+            drawn = blur > 0.02 ? context.makeImage() : nil
+        }
+        if blur > 0.02, let drawn, let softened = blurred(drawn, radius: 2 + blur * 18) {
+            context.draw(softened, in: CGRect(origin: .zero, size: size))
         }
     }
 
+    private static func drawFocusGlass(
+        picture: CGImage,
+        pointer: Vec2,
+        content: CGRect,
+        size: Double,
+        strength: Double,
+        context: CGContext
+    ) {
+        let magnification = CGFloat(LoupeMath.clampedStrength(strength))
+        let sourceWidth = CGFloat(picture.width) / magnification
+        let sourceHeight = CGFloat(picture.height) / magnification
+        let source = CGRect(
+            x: CGFloat(pointer.x) * CGFloat(picture.width) - sourceWidth / 2,
+            y: CGFloat(pointer.y) * CGFloat(picture.height) - sourceHeight / 2,
+            width: sourceWidth,
+            height: sourceHeight
+        ).integral
+        guard let croppedFrame = picture.cropping(to: source) else { return }
+        let side = min(content.width, content.height) * CGFloat(LoupeMath.clampedSize(size))
+        let center = map(pointer, visible: .unit, into: content)
+        let glass = CGRect(x: center.x - side / 2, y: center.y - side / 2, width: side, height: side)
+        context.saveGState()
+        context.addEllipse(in: glass)
+        context.clip()
+        drawSharp(croppedFrame, in: glass, context: context)
+        context.restoreGState()
+        context.setStrokeColor(NSColor.white.withAlphaComponent(0.9).cgColor)
+        context.setLineWidth(3)
+        context.strokeEllipse(in: glass.insetBy(dx: 1.5, dy: 1.5))
+    }
+
+    private static func drawSharp(_ image: CGImage, in rect: CGRect, context: CGContext) {
+        let width = max(Int(rect.width.rounded()), 2)
+        let height = max(Int(rect.height.rounded()), 2)
+        if let scaled = MetalScale.lanczos(image, width: width, height: height) {
+            context.draw(scaled, in: rect)
+        } else {
+            context.draw(image, in: rect)
+        }
+    }
+
+    private static func blurRegion(_ rect: CGRect, canvas: CGSize, context: CGContext) {
+        guard let snapshot = context.makeImage() else { return }
+        let top = canvas.height - rect.maxY
+        let crop = CGRect(x: rect.minX, y: top, width: rect.width, height: rect.height).integral
+        guard crop.width > 2, crop.height > 2, let piece = snapshot.cropping(to: crop),
+              let blurred = MetalScale.blurred(piece, radius: 12) else { return }
+        context.draw(blurred, in: rect)
+    }
+
     private static func drawCursor(
-        take: Take,
+        track: CursorTrack,
         sourceTime: Double,
+        outputTime: Double,
+        duration: Double,
         style: CursorStyle,
+        finish: FilmFinish,
         visible: Rect2,
         content: CGRect,
         context: CGContext
     ) {
-        let rendered = CursorSmoother.render(track: take.cursor, style: style, at: sourceTime)
+        var rendered = CursorSmoother.render(track: track, style: style, at: sourceTime)
+        if finish.fadeCursorWhileTyping,
+           track.keys.contains(where: { $0.isTyping && sourceTime - $0.time >= 0 && sourceTime - $0.time < 0.7 }) {
+            rendered.opacity *= 0.15
+        }
+        if finish.loopCursor {
+            let start = track.sample(at: 0).position
+            rendered.position = CursorLoop.position(
+                current: rendered.position,
+                start: start,
+                outputTime: outputTime,
+                duration: duration
+            )
+        }
+        if finish.hideCursorNearEnd, duration - outputTime < 0.45 {
+            rendered.opacity *= max(0, (duration - outputTime) / 0.45)
+        }
         guard rendered.opacity > 0.02 else { return }
         let point = map(rendered.position, visible: visible, into: content)
         let size = 18 * style.size
+        let tilt = finish.cursorTilt ? min(max(rendered.velocity.x * 0.35, -0.35), 0.35) : 0
 
         if style.motionBlur {
             let speed = rendered.velocity.length
@@ -164,19 +404,84 @@ enum FrameComposer {
                         y: rendered.position.y - rendered.velocity.y * 0.012 * Double(step)
                     )
                     let trailPoint = map(trail, visible: visible, into: content)
-                    drawArrow(at: trailPoint, size: size, opacity: rendered.opacity * 0.18, context: context)
+                    drawGlyph(finish.cursorGlyph, at: trailPoint, size: size, opacity: rendered.opacity * 0.18, tilt: tilt, context: context)
                 }
             }
         }
 
         if style.clickHighlight, rendered.clickPulse > 0 {
-            let radius = size * (0.8 + (1 - rendered.clickPulse) * 1.4)
-            context.setStrokeColor(NSColor(calibratedRed: 0.77, green: 0.42, blue: 0.23, alpha: rendered.clickPulse).cgColor)
-            context.setLineWidth(2)
-            context.strokeEllipse(in: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2))
+            let rings: Int
+            switch finish.clickMark {
+            case .ring: rings = 1
+            case .ripple: rings = 2
+            case .shockwave: rings = 3
+            }
+            for ring in 0..<rings {
+                let spread = finish.clickMark == .ring ? 1.4 : 1.6 + Double(ring) * 0.75
+                let radius = size * CGFloat(max(finish.clickScale, 0.4)) * (0.8 + (1 - rendered.clickPulse) * spread)
+                let alpha = rendered.clickPulse * (ring == 0 ? 1 : 0.5)
+                context.setStrokeColor(NSColor(
+                    calibratedRed: finish.clickTint.r,
+                    green: finish.clickTint.g,
+                    blue: finish.clickTint.b,
+                    alpha: alpha
+                ).cgColor)
+                context.setLineWidth(finish.clickMark == .shockwave ? 3 : 2)
+                context.strokeEllipse(in: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2))
+            }
         }
 
-        drawArrow(at: point, size: size, opacity: rendered.opacity, context: context)
+        drawGlyph(finish.cursorGlyph, at: point, size: size, opacity: rendered.opacity, tilt: tilt, context: context)
+    }
+
+    private static func drawGlyph(_ glyph: CursorGlyph, at point: CGPoint, size: CGFloat, opacity: Double, tilt: Double, context: CGContext) {
+        context.saveGState()
+        context.translateBy(x: point.x, y: point.y)
+        context.rotate(by: CGFloat(tilt))
+        context.translateBy(x: -point.x, y: -point.y)
+        switch glyph {
+        case .arrow:
+            drawArrow(at: point, size: size, opacity: opacity, context: context)
+        case .ring:
+            context.setAlpha(opacity)
+            context.setStrokeColor(NSColor.white.cgColor)
+            context.setLineWidth(2)
+            let radius = size * 0.42
+            context.strokeEllipse(in: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2))
+            context.setFillColor(NSColor.white.withAlphaComponent(0.85).cgColor)
+            context.fillEllipse(in: CGRect(x: point.x - 2.5, y: point.y - 2.5, width: 5, height: 5))
+        case .pointer:
+            context.setAlpha(opacity)
+            context.translateBy(x: point.x, y: point.y)
+            context.scaleBy(x: 1, y: -1)
+            let path = CGMutablePath()
+            path.move(to: CGPoint(x: size * 0.15, y: 0))
+            path.addLine(to: CGPoint(x: size * 0.15, y: size * 0.72))
+            path.addLine(to: CGPoint(x: size * 0.38, y: size * 0.52))
+            path.addLine(to: CGPoint(x: size * 0.55, y: size * 0.86))
+            path.addLine(to: CGPoint(x: size * 0.72, y: size * 0.78))
+            path.addLine(to: CGPoint(x: size * 0.52, y: size * 0.42))
+            path.addLine(to: CGPoint(x: size * 0.78, y: size * 0.42))
+            path.closeSubpath()
+            context.setFillColor(NSColor.white.cgColor)
+            context.setStrokeColor(NSColor.black.withAlphaComponent(0.7).cgColor)
+            context.setLineWidth(1.2)
+            context.addPath(path)
+            context.drawPath(using: .fillStroke)
+        }
+        context.restoreGState()
+    }
+
+    private static func cropped(_ image: CGImage, crop: Rect2) -> CGImage? {
+        let crop = CropMath.clamped(crop)
+        guard crop != .unit else { return image }
+        let rect = CGRect(
+            x: crop.x * Double(image.width),
+            y: crop.y * Double(image.height),
+            width: max(crop.width, 0.02) * Double(image.width),
+            height: max(crop.height, 0.02) * Double(image.height)
+        )
+        return image.cropping(to: rect.integral)
     }
 
     private static func drawArrow(at point: CGPoint, size: CGFloat, opacity: Double, context: CGContext) {
@@ -198,15 +503,10 @@ enum FrameComposer {
         context.restoreGState()
     }
 
-    private static func drawCamera(
-        _ image: CGImage,
-        layout: WebcamLayout,
-        zoomed: Bool,
-        canvas: CGSize,
-        context: CGContext
-    ) {
+    private static func cameraOverlayRect(layout: WebcamLayout, zoomed: Bool, canvas: CGSize) -> CGRect? {
         let scale = layout.shrinkWhileZoomed && zoomed ? 0.72 : 1
         let side = min(canvas.width, canvas.height) * layout.size * scale
+        guard side > 2 else { return nil }
         let margin = 24.0
         let origin: CGPoint
         switch layout.corner {
@@ -215,7 +515,44 @@ enum FrameComposer {
         case .bottomLeft: origin = CGPoint(x: margin, y: margin)
         case .bottomRight: origin = CGPoint(x: canvas.width - margin - side, y: margin)
         }
-        let rect = CGRect(origin: origin, size: CGSize(width: side, height: side))
+        return CGRect(origin: origin, size: CGSize(width: side, height: side))
+    }
+
+    private static func drawCameraFaces(
+        document: ProjectDocument,
+        take: Take,
+        sourceTime: Double,
+        cameraRect: CGRect,
+        mirrored: Bool,
+        context: CGContext,
+        canvas: CGSize
+    ) {
+        let finish = document.resolvedFinish
+        guard finish.faceBlurTakes.contains(take.id) else { return }
+        for mask in document.masks where mask.takeID == take.id && mask.label == "face-camera" && mask.contains(sourceTime: sourceTime) {
+            var face = mask.rect
+            if mirrored {
+                face.x = 1 - face.x - face.width
+            }
+            let rect = CGRect(
+                x: cameraRect.minX + face.x * cameraRect.width,
+                y: cameraRect.maxY - (face.y + face.height) * cameraRect.height,
+                width: face.width * cameraRect.width,
+                height: face.height * cameraRect.height
+            )
+            blurRegion(rect, canvas: canvas, context: context)
+        }
+    }
+
+    private static func drawCamera(
+        _ image: CGImage,
+        layout: WebcamLayout,
+        zoomed: Bool,
+        canvas: CGSize,
+        context: CGContext
+    ) {
+        guard let rect = cameraOverlayRect(layout: layout, zoomed: zoomed, canvas: canvas) else { return }
+        let side = rect.width
         context.saveGState()
         switch layout.shape {
         case .circle:
@@ -235,40 +572,66 @@ enum FrameComposer {
         context.restoreGState()
     }
 
-    private static func drawShortcut(take: Take, sourceTime: Double, canvas: CGSize, context: CGContext) {
+    private static func drawShortcut(take: Take, sourceTime: Double, canvas: CGSize, finish: FilmFinish, context: CGContext) {
         guard let key = take.cursor.keys.last(where: { $0.isShortcut && sourceTime - $0.time >= 0 && sourceTime - $0.time < 1.1 }),
-              let label = key.label else { return }
-        let text = label as NSString
+              let label = key.label,
+              !finish.hiddenShortcuts.contains(label) else { return }
+        let fontSize = CGFloat(18 * max(finish.shortcutScale, 0.6))
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 18, weight: .medium),
+            .font: NSFont.systemFont(ofSize: fontSize, weight: .medium),
             .foregroundColor: NSColor.white
         ]
-        let textSize = text.size(withAttributes: attributes)
-        let rect = CGRect(
-            x: (canvas.width - textSize.width) / 2 - 14,
-            y: 28,
-            width: textSize.width + 28,
-            height: textSize.height + 12
-        )
-        context.setFillColor(NSColor.black.withAlphaComponent(0.72).cgColor)
-        context.addPath(CGPath(roundedRect: rect, cornerWidth: 10, cornerHeight: 10, transform: nil))
-        context.fillPath()
+        let tokens = finish.shortcutKeycaps ? keycaps(label) : [label]
+        let sizes = tokens.map { ($0 as NSString).size(withAttributes: attributes) }
+        let gap: CGFloat = 6
+        let totalWidth = sizes.reduce(0) { $0 + $1.width + 18 } + gap * CGFloat(max(tokens.count - 1, 0))
+        let height = (sizes.map(\.height).max() ?? fontSize) + 12
+        let y = finish.shortcutAtTop ? canvas.height - height - 28 : 28
+        var x = (canvas.width - totalWidth) / 2
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
-        text.draw(at: CGPoint(x: rect.minX + 14, y: rect.minY + 6), withAttributes: attributes)
+        for (token, size) in zip(tokens, sizes) {
+            let rect = CGRect(x: x, y: y, width: size.width + 18, height: height)
+            context.setFillColor(NSColor.black.withAlphaComponent(0.74).cgColor)
+            context.addPath(CGPath(roundedRect: rect, cornerWidth: 8, cornerHeight: 8, transform: nil))
+            context.fillPath()
+            (token as NSString).draw(at: CGPoint(x: rect.minX + 9, y: rect.minY + 6), withAttributes: attributes)
+            x += rect.width + gap
+        }
         NSGraphicsContext.restoreGraphicsState()
     }
 
-    private static func drawCaption(_ text: String, canvas: CGSize, context: CGContext) {
+    private static func keycaps(_ label: String) -> [String] {
+        let marks = ["⌃", "⌥", "⇧", "⌘"]
+        var tokens: [String] = []
+        var rest = label
+        for mark in marks where rest.contains(mark) {
+            tokens.append(mark)
+            rest = rest.replacingOccurrences(of: mark, with: "")
+        }
+        let tail = rest.trimmingCharacters(in: .whitespaces)
+        if !tail.isEmpty { tokens.append(tail) }
+        return tokens.isEmpty ? [label] : tokens
+    }
+
+    private static func drawCaption(_ text: String, canvas: CGSize, finish: FilmFinish, context: CGContext) {
         let shown = RedactionScanner.redacted(text) as NSString
+        let fontSize = 22 * max(finish.captionScale, 0.6)
+        let color = NSColor(
+            calibratedRed: finish.captionColor.r,
+            green: finish.captionColor.g,
+            blue: finish.captionColor.b,
+            alpha: finish.captionColor.a
+        )
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: NSFont.systemFont(ofSize: 22, weight: .semibold),
-            .foregroundColor: NSColor.white
+            .font: NSFont.systemFont(ofSize: fontSize, weight: .semibold),
+            .foregroundColor: color
         ]
         let textSize = shown.size(withAttributes: attributes)
+        let y = finish.captionAtTop ? canvas.height - 72 - textSize.height : 72
         let rect = CGRect(
             x: (canvas.width - textSize.width) / 2 - 16,
-            y: 72,
+            y: y,
             width: textSize.width + 32,
             height: textSize.height + 14
         )
@@ -279,6 +642,118 @@ enum FrameComposer {
         NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
         shown.draw(at: CGPoint(x: rect.minX + 16, y: rect.minY + 7), withAttributes: attributes)
         NSGraphicsContext.restoreGraphicsState()
+    }
+
+    private static func drawAnnotations(
+        _ annotations: [FilmAnnotation],
+        crop: Rect2,
+        visible: Rect2,
+        content: CGRect,
+        context: CGContext
+    ) {
+        for annotation in annotations {
+            let start = map(CropMath.remap(annotation.start, crop: crop), visible: visible, into: content)
+            let end = map(CropMath.remap(annotation.end, crop: crop), visible: visible, into: content)
+            context.setStrokeColor(NSColor(calibratedRed: 0.77, green: 0.42, blue: 0.23, alpha: 0.95).cgColor)
+            context.setFillColor(NSColor(calibratedRed: 0.77, green: 0.42, blue: 0.23, alpha: 0.95).cgColor)
+            context.setLineWidth(3)
+            context.move(to: start)
+            context.addLine(to: end)
+            context.strokePath()
+            if annotation.kind == .arrow {
+                let angle = atan2(end.y - start.y, end.x - start.x)
+                let head: CGFloat = 12
+                context.move(to: end)
+                context.addLine(to: CGPoint(x: end.x - head * cos(angle - 0.4), y: end.y - head * sin(angle - 0.4)))
+                context.move(to: end)
+                context.addLine(to: CGPoint(x: end.x - head * cos(angle + 0.4), y: end.y - head * sin(angle + 0.4)))
+                context.strokePath()
+            }
+            if !annotation.text.isEmpty {
+                let text = annotation.text as NSString
+                let attributes: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: 16, weight: .semibold),
+                    .foregroundColor: NSColor.white
+                ]
+                let size = text.size(withAttributes: attributes)
+                let rect = CGRect(x: end.x + 8, y: end.y + 8, width: size.width + 16, height: size.height + 8)
+                context.setFillColor(NSColor.black.withAlphaComponent(0.7).cgColor)
+                context.addPath(CGPath(roundedRect: rect, cornerWidth: 6, cornerHeight: 6, transform: nil))
+                context.fillPath()
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(cgContext: context, flipped: false)
+                text.draw(at: CGPoint(x: rect.minX + 8, y: rect.minY + 4), withAttributes: attributes)
+                NSGraphicsContext.restoreGraphicsState()
+            }
+        }
+    }
+
+    private static func drawSocialGuide(canvas: CGSize, context: CGContext) {
+        context.saveGState()
+        context.setFillColor(NSColor.black.withAlphaComponent(0.28).cgColor)
+        let top = canvas.height * 0.12
+        let bottom = canvas.height * 0.18
+        context.fill(CGRect(x: 0, y: canvas.height - top, width: canvas.width, height: top))
+        context.fill(CGRect(x: 0, y: 0, width: canvas.width, height: bottom))
+        context.restoreGState()
+    }
+
+    private static func prepared(_ image: CGImage, finish: FilmFinish) -> CGImage {
+        var current = CIImage(cgImage: image)
+        switch finish.cameraLook {
+        case .natural:
+            break
+        case .warm:
+            current = current.applyingFilter("CITemperatureAndTint", parameters: [
+                "inputNeutral": CIVector(x: 6500, y: 0),
+                "inputTargetNeutral": CIVector(x: 6500 - 1800 * finish.cameraLookStrength, y: 0)
+            ])
+        case .cool:
+            current = current.applyingFilter("CITemperatureAndTint", parameters: [
+                "inputNeutral": CIVector(x: 6500, y: 0),
+                "inputTargetNeutral": CIVector(x: 6500 + 1800 * finish.cameraLookStrength, y: 0)
+            ])
+        case .mono:
+            current = current.applyingFilter("CIPhotoEffectMono")
+        }
+        if finish.cameraSharpen > 0.02 {
+            current = current.applyingFilter("CISharpenLuminance", parameters: [
+                kCIInputSharpnessKey: finish.cameraSharpen
+            ])
+        }
+        if finish.cameraCutout, let cut = cutout(image) {
+            current = CIImage(cgImage: cut)
+        }
+        let extent = current.extent.integral
+        return ciContext().createCGImage(current, from: extent) ?? image
+    }
+
+    private static func cutout(_ image: CGImage) -> CGImage? {
+        let request = VNGeneratePersonSegmentationRequest()
+        request.qualityLevel = .balanced
+        let handler = VNImageRequestHandler(cgImage: image, options: [:])
+        try? handler.perform([request])
+        guard let mask = request.results?.first?.pixelBuffer else { return nil }
+        let input = CIImage(cgImage: image)
+        var maskImage = CIImage(cvPixelBuffer: mask)
+        let scaleX = input.extent.width / max(maskImage.extent.width, 1)
+        let scaleY = input.extent.height / max(maskImage.extent.height, 1)
+        maskImage = maskImage.transformed(by: CGAffineTransform(scaleX: scaleX, y: scaleY))
+        let clear = CIImage(color: .clear).cropped(to: input.extent)
+        let blended = input.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: clear,
+            kCIInputMaskImageKey: maskImage
+        ])
+        return ciContext().createCGImage(blended, from: input.extent)
+    }
+
+    private static func blurred(_ image: CGImage, radius: Double) -> CGImage? {
+        let input = CIImage(cgImage: image)
+        let output = input
+            .clampedToExtent()
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
+            .cropped(to: input.extent)
+        return ciContext().createCGImage(output, from: input.extent)
     }
 
     private static func map(_ point: Vec2, visible: Rect2, into content: CGRect) -> CGPoint {

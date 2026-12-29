@@ -7,9 +7,11 @@ import Carbon
 final class HotkeyCenter {
     private var recordHotKey: EventHotKeyRef?
     private var pauseHotKey: EventHotKeyRef?
+    private var flagHotKey: EventHotKeyRef?
     private var handler: EventHandlerRef?
     var onToggleRecord: (() -> Void)?
     var onPause: (() -> Void)?
+    var onFlag: (() -> Void)?
 
     func start() {
         stop()
@@ -50,8 +52,10 @@ final class HotkeyCenter {
         let signature = OSType(0x50454C52) // PELR
         let recordID = EventHotKeyID(signature: signature, id: 1)
         let pauseID = EventHotKeyID(signature: signature, id: 2)
+        let flagID = EventHotKeyID(signature: signature, id: 3)
         RegisterEventHotKey(UInt32(kVK_ANSI_R), modifiers, recordID, GetApplicationEventTarget(), 0, &recordHotKey)
         RegisterEventHotKey(UInt32(kVK_ANSI_P), modifiers, pauseID, GetApplicationEventTarget(), 0, &pauseHotKey)
+        RegisterEventHotKey(UInt32(kVK_ANSI_F), modifiers, flagID, GetApplicationEventTarget(), 0, &flagHotKey)
     }
 
     func stop() {
@@ -61,11 +65,15 @@ final class HotkeyCenter {
         if let pauseHotKey {
             UnregisterEventHotKey(pauseHotKey)
         }
+        if let flagHotKey {
+            UnregisterEventHotKey(flagHotKey)
+        }
         if let handler {
             RemoveEventHandler(handler)
         }
         recordHotKey = nil
         pauseHotKey = nil
+        flagHotKey = nil
         handler = nil
     }
 
@@ -74,6 +82,8 @@ final class HotkeyCenter {
             onToggleRecord?()
         } else if identifier == 2 {
             onPause?()
+        } else if identifier == 3 {
+            onFlag?()
         }
     }
 }

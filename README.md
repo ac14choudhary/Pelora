@@ -6,10 +6,10 @@ The interface, name, and artwork are original. Pelora runs on macOS 14 or later 
 
 ## What you can do
 
-1. Record a display, a window, or a dragged area.
+1. Record a display, a window, a dragged area, or an iPhone or iPad connected over USB.
 2. Keep the microphone, sound from the Mac, and the camera as separate sources.
-3. Stop the take and adjust framing, pointer, zooms, cuts, and speed.
-4. Add another take to the same film, reorder clips, and export.
+3. Stop the take and adjust framing, pointer, zooms, cuts, speed, privacy covers, and camera layout.
+4. Add another take to the same film, reorder clips, and export MP4, MOV, GIF, or ProRes.
 
 Projects are saved as `.pelora` packages under `~/Movies/Pelora`.
 
@@ -45,7 +45,7 @@ On the first take, allow:
 
 | Permission | Why Pelora asks |
 | --- | --- |
-| Screen Recording | Capture the display, window, or area. The system pointer is not drawn into the movie. |
+| Screen Recording | Capture the display, window, area, or USB device. The system pointer is not drawn into the movie. |
 | Accessibility | Read pointer motion, clicks, and shortcut chords so they can be redrawn later. Shortcuts themselves do not need this permission. |
 | Microphone | Record narration as its own track. |
 | Camera | Record the camera as its own picture. |
@@ -57,40 +57,45 @@ If a permission dialog does not appear, open **System Settings → Privacy & Sec
 
 - `⌃⌥⌘R` opens a new take, or finishes the take that is recording.
 - `⌃⌥⌘P` pauses or resumes.
+- `⌃⌥⌘F` flags the current moment while recording.
+- `⌘K` opens the command finder.
+- `⌘/` opens the shortcut list.
+- `⌘E` opens export.
+- `J`, `K`, and `L` step back, stop, and play.
 
-The menu bar item can start, pause, finish, open, and export.
+The menu bar item can start, pause, finish, open, and export. The menu bar also has File, Edit, View, Take, Export, Window, and Help.
 
 ## How a film is put together
 
 ```
-Capture          ScreenCaptureKit, system pointer hidden
+Capture          ScreenCaptureKit at the display’s native pixel size, system pointer hidden
 Input            Pointer samples, clicks, shortcut labels
 Project          One package, many takes, editable timeline
 Motion           Smoothed pointer and zoom camera
-Render           Same compositor for preview and export
-Export           MP4, MOV, or GIF
+Render           Same compositor for preview and export, with Metal scaling for zooms
+Export           MP4, MOV, GIF, or ProRes, including 4444 with alpha
 ```
 
 | Module | Role |
 | --- | --- |
-| `PeloraCore` | Timeline, cursor smoothing, zoom planning, captions, redaction scan, project JSON. Pure Swift, tested on Linux. |
-| Capture | `ScreenCaptureSession`, microphone, camera, countdown, recording clock. |
+| `PeloraCore` | Timeline, cursor smoothing, zoom planning, captions, redaction scan, region tracking, project JSON. |
+| Capture | `ScreenCaptureSession`, microphone, camera, USB device, countdown, recording clock. |
 | CursorTracking | Listen-only event tap. Ordinary typing is stored as timing only, not as characters. |
 | ZoomEngine | Groups nearby clicks and typing, starts the zoom before the action, and follows the pointer after it leaves a safe area. |
-| Renderer | `FrameComposer` draws backdrop, frame, zoom crop, pointer, camera, shortcuts, captions, and masks. |
-| Timeline | Clips point at takes. Zooms, captions, and masks stay in source time, so cuts do not detach them. |
-| Export | Renders each output frame, writes H.264, and muxes system audio and microphone. |
-| UI | Take rail, stage, inspector, and timeline. |
+| Renderer | `FrameComposer` draws backdrop, frame, zoom crop, loupe, pointer, camera, shortcuts, captions, and masks. |
+| Timeline | Clips point at takes. Zooms, captions, masks, and camera layouts stay editable after cuts. |
+| Export | Renders each output frame, writes H.264 or ProRes, and muxes system audio and microphone. |
+| UI | Take rail, stage, inspector, timeline, native menus, and shortcut list. |
 
 ## Tests
 
-Core logic can be checked without a Mac:
+Core logic can be checked without a Mac UI:
 
 ```bash
 swift test
 ```
 
-On a Mac you can also build the app and run the export pipeline harness, which feeds a synthetic take through preview-equivalent rendering and checks MP4, MOV, and GIF output:
+On a Mac you can also build the app and run the export pipeline harness, which feeds a synthetic take through preview-equivalent rendering and checks MP4, MOV, GIF, ProRes, loupe, covers, ripple, shortcuts, split layout, and native-size decode:
 
 ```bash
 xcodebuild -project Pelora.xcodeproj -scheme Pelora -configuration Debug -destination 'platform=macOS' build
@@ -104,42 +109,48 @@ The macOS app target itself has to be built with Xcode. `swift test` covers `Pel
 | Feature | Status |
 | --- | --- |
 | Display, window, and area recording | Done |
+| iPhone and iPad capture over USB | Done — device path is in the recorder; live USB capture needs a connected device |
 | System pointer hidden during capture | Done |
 | Pointer motion and clicks stored separately | Done |
 | Microphone and Mac audio | Done |
 | Camera as a separate track | Done |
 | Countdown, menu bar, global shortcuts | Done |
 | Pause and resume | Done |
+| Crash-safe segmented recording and recovery | Done |
 | Several takes in one film, reorder clips | Done |
 | Automatic zooms from clicks and typing | Done |
 | Editable zoom length, scale, follow, and enable | Done |
-| Pointer smoothing, size, idle fade, click ring | Done |
+| Sharper zooms from native-size frames and Metal scaling | Done |
+| Glass loupe that follows the pointer | Done |
+| Pointer smoothing, size, idle fade, click ring, ripple, shockwave | Done |
 | Pointer and zoom motion smear | Partial — short cursor trails, not per-pixel blur |
 | Backdrop, margin, corners, shadow, inset | Done |
 | Solid, wash, generated papers, or your image | Done |
-| Camera position, size, shape, mirror | Done |
-| Camera layout change from the playhead | Partial — a layout can be added; the layouts lane is not fully editable |
+| Camera position, size, shape, mirror, cutout | Done |
+| Split screen, side by side or stacked, with layout changes on the timeline | Done |
 | Trim, split, delete, speed, volume | Done |
-| 16:9, 9:16, 1:1, 4:5 | Done |
-| MP4, MOV, GIF, copy to clipboard | Done |
-| Shortcut overlay | Done |
-| On-device captions | Done |
-| Cut the film by deleting a caption line | Done |
-| Hide sensitive text in captions | Done |
-| Scan the current frame and cover matches | Partial — one frame at a time; masks do not follow scrolling or faces |
+| 16:9, 9:16, 1:1, 4:5, 4:3, 3:4 | Done |
+| MP4, MOV, GIF, ProRes 422 LT / 422 / 422 HQ / 4444, copy to clipboard | Done |
+| Shortcut overlay with keycaps, and a full shortcut list | Done |
+| On-device captions, caption edits, filler and pause cleanup | Done |
+| Hide sensitive text across a take, with scroll tracking | Done |
+| Face blur, tracked over time, toggle per take | Done |
+| Manual cover regions | Done |
+| Noise reduction and background music | Done |
+| Look presets and preset files | Done |
+| Device frame | Done |
+| Native menus, undo, redo, recent films | Done |
 | Save and reopen a project | Done |
-| Crash-safe segmented recording | Todo |
-| iPhone and iPad capture, device frames | Todo |
-| Camera background removal, noise reduction, music | Todo |
-| ProRes, annotations, share links | Todo |
+| Share links | Missing — Pelora stays local and does not upload films |
 
-## Notes for the first Mac build
+## Notes
 
-- Preview and export currently decode frames and composite them on the CPU. Short films are the intended first use; 4K export will be slower than a GPU compositor.
+- Preview and export decode native-size frames and scale zoom crops with Metal. Very long 4K films still take time because each output frame is composed in turn.
 - Changing clip speed also changes audio pitch.
 - Pointer alignment uses ScreenCaptureKit display and window frames, which share the top-left coordinate space with pointer events. Confirm alignment on a Retina display and on a second monitor after the first recording.
 - Area capture records the display under the pointer. The selected rectangle is converted from AppKit coordinates into the display’s capture space.
 - If the pointer track is empty, Accessibility was not granted when the take started.
+- Sensitive-text and face covers should be reviewed on the finished film before sharing. On-device recognition can miss a line.
 
 ## License
 

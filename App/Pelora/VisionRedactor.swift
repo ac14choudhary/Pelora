@@ -30,7 +30,8 @@ enum VisionRedactor {
                     sourceStart: max(0, sourceTime - 0.4),
                     sourceEnd: sourceTime + 1.2,
                     rect: rect,
-                    label: hits.map(\.kind.rawValue).joined(separator: ", ")
+                    label: hits.map(\.kind.rawValue).joined(separator: ", "),
+                    blur: true
                 )
             )
         }

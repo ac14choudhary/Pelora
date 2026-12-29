@@ -1,13 +1,40 @@
 import Foundation
 
+public enum ProResProfile: String, Codable, Sendable, CaseIterable, Identifiable {
+    case lt
+    case standard
+    case hq
+    case fourFourFour
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .lt: return "422 LT"
+        case .standard: return "422"
+        case .hq: return "422 HQ"
+        case .fourFourFour: return "4444"
+        }
+    }
+
+    public var keepsAlpha: Bool { self == .fourFourFour }
+}
+
 public enum ExportFormat: String, Codable, Sendable, CaseIterable, Identifiable {
     case mp4
     case mov
     case gif
+    case prores
 
     public var id: String { rawValue }
 
-    public var fileExtension: String { rawValue }
+    public var fileExtension: String {
+        switch self {
+        case .mp4: return "mp4"
+        case .mov, .prores: return "mov"
+        case .gif: return "gif"
+        }
+    }
 }
 
 public enum ExportQuality: String, Codable, Sendable, CaseIterable, Identifiable {
@@ -33,19 +60,53 @@ public struct ExportSpec: Equatable, Sendable, Codable {
     public var fps: Int
     public var quality: ExportQuality
     public var copyToClipboard: Bool
+    public var proresProfile: ProResProfile
 
     public init(
         format: ExportFormat = .mp4,
         longEdge: Int = 1920,
         fps: Int = 60,
         quality: ExportQuality = .high,
-        copyToClipboard: Bool = false
+        copyToClipboard: Bool = false,
+        proresProfile: ProResProfile = .standard
     ) {
         self.format = format
         self.longEdge = longEdge
         self.fps = fps
         self.quality = quality
         self.copyToClipboard = copyToClipboard
+        self.proresProfile = proresProfile
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        format = try container.decodeIfPresent(ExportFormat.self, forKey: .format) ?? .mp4
+        longEdge = try container.decodeIfPresent(Int.self, forKey: .longEdge) ?? 1920
+        fps = try container.decodeIfPresent(Int.self, forKey: .fps) ?? 60
+        quality = try container.decodeIfPresent(ExportQuality.self, forKey: .quality) ?? .high
+        copyToClipboard = try container.decodeIfPresent(Bool.self, forKey: .copyToClipboard) ?? false
+        proresProfile = try container.decodeIfPresent(ProResProfile.self, forKey: .proresProfile) ?? .standard
+    }
+
+    public func estimatedBytes(aspect: AspectPreset, duration: Double) -> Int {
+        let seconds = max(duration, 0)
+        switch format {
+        case .gif:
+            let size = canvas(aspect: aspect)
+            return Int(Double(size.width * size.height) * seconds * 1.4)
+        case .prores:
+            let size = canvas(aspect: aspect)
+            let rate: Double
+            switch proresProfile {
+            case .lt: rate = 0.35
+            case .standard: rate = 0.55
+            case .hq: rate = 0.8
+            case .fourFourFour: rate = 1.1
+            }
+            return Int(Double(size.width * size.height) * Double(fps) * seconds * rate / 8)
+        case .mp4, .mov:
+            return Int(Double(estimatedBitrate(aspect: aspect)) * seconds / 8)
+        }
     }
 
     public func canvas(aspect: AspectPreset) -> (width: Int, height: Int) {

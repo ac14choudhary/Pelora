@@ -8,6 +8,7 @@ enum CaptureTarget: Equatable {
     case display(CGDirectDisplayID)
     case window(CGWindowID)
     case area(displayID: CGDirectDisplayID, rect: CGRect)
+    case device(uniqueID: String)
 }
 
 struct CaptureGeometry {
@@ -55,7 +56,9 @@ final class ScreenCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
         screenURL: URL,
         systemAudioURL: URL?,
         clock: RecordingClock,
-        fps: Int
+        fps: Int,
+        excludeNotifications: Bool = true,
+        audioAppBundleIDs: [String] = []
     ) async throws {
         self.clock = clock
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -64,9 +67,14 @@ final class ScreenCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
         var pointSize = CGSize(width: 1920, height: 1080)
         var origin = CGPoint.zero
 
+        let hiddenBundles: Set<String> = excludeNotifications
+            ? ["com.apple.notificationcenterui", "com.apple.UserNotificationCenter", "com.apple.controlcenter"]
+            : []
         let ownWindows = content.windows.filter {
-            $0.owningApplication?.bundleIdentifier == Bundle.main.bundleIdentifier
+            let bundle = $0.owningApplication?.bundleIdentifier
+            return bundle == Bundle.main.bundleIdentifier || hiddenBundles.contains(bundle ?? "")
         }
+        _ = audioAppBundleIDs
 
         switch target {
         case .display(let id):
@@ -95,6 +103,8 @@ final class ScreenCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
                 localRect: Rect2(x: rect.origin.x, y: rect.origin.y, width: rect.width, height: rect.height)
             )
             origin = CGPoint(x: mapped.x, y: mapped.y)
+        case .device:
+            throw RecorderError.deviceUnavailable
         }
 
         let scale = max(CGFloat(filter.pointPixelScale), 1)
@@ -113,6 +123,7 @@ final class ScreenCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
         configuration.sampleRate = 48_000
         configuration.channelCount = 2
         configuration.excludesCurrentProcessAudio = true
+        configuration.captureResolution = .best
         if let sourceRect {
             configuration.sourceRect = sourceRect
         }

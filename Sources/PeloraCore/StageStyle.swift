@@ -5,6 +5,8 @@ public enum AspectPreset: String, Codable, Sendable, CaseIterable, Identifiable 
     case vertical
     case square
     case portrait
+    case classic
+    case tall
 
     public var id: String { rawValue }
 
@@ -14,6 +16,8 @@ public enum AspectPreset: String, Codable, Sendable, CaseIterable, Identifiable 
         case .vertical: return "9:16"
         case .square: return "1:1"
         case .portrait: return "4:5"
+        case .classic: return "4:3"
+        case .tall: return "3:4"
         }
     }
 
@@ -23,6 +27,8 @@ public enum AspectPreset: String, Codable, Sendable, CaseIterable, Identifiable 
         case .vertical: return 9.0 / 16.0
         case .square: return 1
         case .portrait: return 4.0 / 5.0
+        case .classic: return 4.0 / 3.0
+        case .tall: return 3.0 / 4.0
         }
     }
 }
@@ -145,17 +151,42 @@ public struct StageStyle: Equatable, Sendable, Codable {
     }
 }
 
+public enum SplitAxis: String, Codable, Sendable, CaseIterable, Identifiable {
+    case sideBySide
+    case stacked
+
+    public var id: String { rawValue }
+
+    public var label: String {
+        switch self {
+        case .sideBySide: return "Side by side"
+        case .stacked: return "Stacked"
+        }
+    }
+}
+
 public struct LayoutSegment: Equatable, Sendable, Codable, Identifiable {
     public var id: UUID
     public var outputStart: Double
     public var outputEnd: Double
     public var webcam: WebcamLayout
+    public var stage: CameraStage?
+    public var splitAxis: SplitAxis?
 
-    public init(id: UUID = UUID(), outputStart: Double, outputEnd: Double, webcam: WebcamLayout) {
+    public init(
+        id: UUID = UUID(),
+        outputStart: Double,
+        outputEnd: Double,
+        webcam: WebcamLayout,
+        stage: CameraStage? = nil,
+        splitAxis: SplitAxis? = nil
+    ) {
         self.id = id
         self.outputStart = outputStart
         self.outputEnd = outputEnd
         self.webcam = webcam
+        self.stage = stage
+        self.splitAxis = splitAxis
     }
 }
 
@@ -170,8 +201,10 @@ public enum CanvasMath {
             return (even(Int((Double(edge) * aspect.ratio).rounded())), even(edge))
         case .square:
             return (even(edge), even(edge))
-        case .portrait:
+        case .portrait, .tall:
             return (even(Int((Double(edge) * aspect.ratio).rounded())), even(edge))
+        case .classic:
+            return (even(edge), even(Int((Double(edge) / aspect.ratio).rounded())))
         }
     }
 

@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import AVFAudio
 import Foundation
 import ImageIO
 import PeloraCore
@@ -94,7 +95,7 @@ enum ExportService {
         switch document.export.format {
         case .gif:
             try await exportGIF(document: document, projectDirectory: projectDirectory, canvas: size, to: destination, progress: progress)
-        case .mp4, .mov:
+        case .mp4, .mov, .prores:
             try await exportMovie(document: document, projectDirectory: projectDirectory, canvas: size, to: destination, progress: progress)
         }
         if document.export.copyToClipboard {
@@ -145,14 +146,31 @@ enum ExportService {
         let duration = max(document.timeline.outputDuration, 1.0 / Double(fps))
         let frameCount = max(Int((duration * Double(fps)).rounded()), 1)
         let writer = try AVAssetWriter(outputURL: url, fileType: .mov)
-        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
-            AVVideoCodecKey: AVVideoCodecType.h264,
-            AVVideoWidthKey: Int(canvas.width),
-            AVVideoHeightKey: Int(canvas.height),
-            AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: document.export.estimatedBitrate(aspect: document.style.aspect)
+        let videoSettings: [String: Any]
+        if document.export.format == .prores {
+            let codec: AVVideoCodecType
+            switch document.export.proresProfile {
+            case .lt: codec = .proRes422LT
+            case .standard: codec = .proRes422
+            case .hq: codec = .proRes422HQ
+            case .fourFourFour: codec = .proRes4444
+            }
+            videoSettings = [
+                AVVideoCodecKey: codec,
+                AVVideoWidthKey: Int(canvas.width),
+                AVVideoHeightKey: Int(canvas.height)
             ]
-        ])
+        } else {
+            videoSettings = [
+                AVVideoCodecKey: AVVideoCodecType.h264,
+                AVVideoWidthKey: Int(canvas.width),
+                AVVideoHeightKey: Int(canvas.height),
+                AVVideoCompressionPropertiesKey: [
+                    AVVideoAverageBitRateKey: document.export.estimatedBitrate(aspect: document.style.aspect)
+                ]
+            ]
+        }
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
         input.expectsMediaDataInRealTime = false
         writer.add(input)
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(
@@ -204,7 +222,8 @@ enum ExportService {
         guard let screen = sampler.image(at: moment.sourceTime, url: screenURL) else { return nil }
         let camera: CGImage?
         if let cameraFile = take.cameraFile {
-            camera = sampler.image(at: moment.sourceTime, url: projectDirectory.appendingPathComponent(cameraFile))
+            let delay = document.resolvedFinish.cameraDelay
+            camera = sampler.image(at: max(0, moment.sourceTime - delay), url: projectDirectory.appendingPathComponent(cameraFile))
         } else {
             camera = nil
         }
@@ -262,23 +281,67 @@ enum ExportService {
             ) {
                 mixParameters.append(params)
             }
-            if let mic = take.microphoneFile, let params = try await insertAudio(
-                from: projectDirectory.appendingPathComponent(mic),
-                range: sourceRange,
-                at: cursor,
-                speed: clip.speed,
-                volume: clip.volume,
-                into: composition
-            ) {
-                mixParameters.append(params)
+            if let system = take.systemAudioFile, system != take.screenFile {
+                if let params = try await insertAudio(
+                    from: projectDirectory.appendingPathComponent(system),
+                    range: sourceRange,
+                    at: cursor,
+                    speed: clip.speed,
+                    volume: clip.volume,
+                    into: composition
+                ) {
+                    mixParameters.append(params)
+                }
+            }
+            if let mic = take.microphoneFile {
+                var micURL = projectDirectory.appendingPathComponent(mic)
+                if document.resolvedFinish.cleanVoice, let cleaned = try? VoiceCleaner.cleanedCopy(of: micURL) {
+                    micURL = cleaned
+                }
+                if let params = try await insertAudio(
+                    from: micURL,
+                    range: sourceRange,
+                    at: cursor,
+                    speed: clip.speed,
+                    volume: clip.volume,
+                    into: composition
+                ) {
+                    mixParameters.append(params)
+                }
             }
             cursor = CMTimeAdd(cursor, CMTime(seconds: clip.outputDuration, preferredTimescale: 600))
         }
 
+        let finish = document.resolvedFinish
+        if let music = finish.musicFile {
+            try await insertLoopedMusic(
+                from: projectDirectory.appendingPathComponent(music),
+                duration: videoDuration,
+                volume: finish.musicVolume,
+                into: composition,
+                mixParameters: &mixParameters
+            )
+        }
+        if finish.clickSounds {
+            try await insertClickSounds(document: document, into: composition, mixParameters: &mixParameters)
+        }
+
         try? FileManager.default.removeItem(at: destination)
-        guard let session = AVAssetExportSession(asset: composition, presetName: AVAssetExportPresetHighestQuality) else {
+        let preset: String
+        if document.export.format == .prores {
+            switch document.export.proresProfile {
+            case .lt: preset = AVAssetExportPresetAppleProRes422LPCM
+            case .standard: preset = AVAssetExportPresetAppleProRes422LPCM
+            case .hq: preset = AVAssetExportPresetAppleProRes422LPCM
+            case .fourFourFour: preset = AVAssetExportPresetAppleProRes4444LPCM
+            }
+        } else {
+            preset = AVAssetExportPresetHighestQuality
+        }
+        guard let session = AVAssetExportSession(asset: composition, presetName: preset) else {
             throw RecorderError.writerFailed
         }
+        session.audioTimePitchAlgorithm = .spectral
         if !mixParameters.isEmpty {
             let mix = AVMutableAudioMix()
             mix.inputParameters = mixParameters
@@ -333,7 +396,8 @@ enum ExportService {
         to destination: URL,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws {
-        let fps = min(max(document.export.fps, 8), 15)
+        let fpsCap = document.export.quality == .draft ? 10 : 15
+        let fps = min(max(document.export.fps, 8), fpsCap)
         let duration = max(document.timeline.outputDuration, 0.2)
         // GIF delays are stored in hundredths of a second.
         let delay = max(0.02, (100.0 / Double(fps)).rounded() / 100.0)
@@ -346,7 +410,8 @@ enum ExportService {
         CGImageDestinationSetProperties(destinationRef, gifProperties)
         let frameProperties = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: delay]] as CFDictionary
         let sampler = MediaSampler()
-        let maxEdge = min(max(canvas.width, canvas.height), 960)
+        let edgeCap: CGFloat = document.export.quality == .high ? 1080 : (document.export.quality == .draft ? 640 : 960)
+        let maxEdge = min(max(canvas.width, canvas.height), edgeCap)
         let scale = maxEdge / max(max(canvas.width, canvas.height), 1)
         let gifSize = CGSize(width: (canvas.width * scale).rounded(), height: (canvas.height * scale).rounded())
         var lastImage: CGImage?
@@ -391,7 +456,80 @@ enum ExportService {
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
         ) else { return nil }
+        context.clear(CGRect(x: 0, y: 0, width: width, height: height))
         context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
         return buffer
+    }
+
+    private static func insertLoopedMusic(
+        from url: URL,
+        duration: CMTime,
+        volume: Double,
+        into composition: AVMutableComposition,
+        mixParameters: inout [AVMutableAudioMixInputParameters]
+    ) async throws {
+        guard FileManager.default.fileExists(atPath: url.path) else { return }
+        let asset = AVURLAsset(url: url)
+        guard let track = try await asset.loadTracks(withMediaType: .audio).first else { return }
+        let musicDuration = try await asset.load(.duration)
+        guard musicDuration.seconds > 0.05 else { return }
+        guard let compositionTrack = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            return
+        }
+        var cursor = CMTime.zero
+        while cursor < duration {
+            let remaining = CMTimeSubtract(duration, cursor)
+            let slice = CMTimeMinimum(musicDuration, remaining)
+            try compositionTrack.insertTimeRange(CMTimeRange(start: .zero, duration: slice), of: track, at: cursor)
+            cursor = CMTimeAdd(cursor, slice)
+        }
+        let params = AVMutableAudioMixInputParameters(track: compositionTrack)
+        params.setVolume(Float(max(volume, 0)), at: .zero)
+        mixParameters.append(params)
+    }
+
+    private static func insertClickSounds(
+        document: ProjectDocument,
+        into composition: AVMutableComposition,
+        mixParameters: inout [AVMutableAudioMixInputParameters]
+    ) async throws {
+        let clickURL = FileManager.default.temporaryDirectory.appendingPathComponent("pelora-click.caf")
+        try writeClick(to: clickURL)
+        let asset = AVURLAsset(url: clickURL)
+        guard let track = try await asset.loadTracks(withMediaType: .audio).first else { return }
+        let clickDuration = try await asset.load(.duration)
+        guard let compositionTrack = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
+            return
+        }
+        for clip in document.timeline.clips {
+            guard let take = document.take(id: clip.takeID) else { continue }
+            for click in take.cursor.clicks where click.isDown {
+                guard let output = document.timeline.outputTime(takeID: take.id, sourceTime: click.time) else { continue }
+                let at = CMTime(seconds: output, preferredTimescale: 600)
+                try? compositionTrack.insertTimeRange(CMTimeRange(start: .zero, duration: clickDuration), of: track, at: at)
+            }
+        }
+        let params = AVMutableAudioMixInputParameters(track: compositionTrack)
+        params.setVolume(0.35, at: .zero)
+        mixParameters.append(params)
+    }
+
+    private static func writeClick(to url: URL) throws {
+        let sampleRate = 48_000.0
+        let frames = 2_400
+        try? FileManager.default.removeItem(at: url)
+        guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
+              let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
+              let channel = buffer.floatChannelData?[0] else {
+            throw RecorderError.writerFailed
+        }
+        buffer.frameLength = AVAudioFrameCount(frames)
+        for index in 0..<frames {
+            let t = Double(index) / sampleRate
+            let envelope = exp(-t * 48)
+            channel[index] = Float(sin(2 * Double.pi * 920 * t) * envelope * 0.45)
+        }
+        let file = try AVAudioFile(forWriting: url, settings: format.settings)
+        try file.write(from: buffer)
     }
 }

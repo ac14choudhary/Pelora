@@ -16,7 +16,7 @@ struct RootView: View {
                     StagePreview(model: model)
                     Divider().overlay(PeloraTheme.line)
                     TimelinePane(model: model)
-                        .frame(height: 228)
+                        .frame(height: 292)
                 }
                 Divider().overlay(PeloraTheme.line)
                 InspectorPane(model: model)
@@ -31,6 +31,13 @@ struct RootView: View {
         .sheet(isPresented: $model.showExporter) {
             ExportSheet(model: model)
         }
+        .sheet(isPresented: $model.showCommandMenu) {
+            CommandMenuSheet(model: model)
+        }
+        .sheet(isPresented: $model.showShortcutList) {
+            ShortcutListSheet()
+        }
+        .background(PlaybackKeys(model: model))
     }
 
     private var header: some View {
@@ -53,6 +60,15 @@ struct RootView: View {
                 }
                 .buttonStyle(PeloraPrimaryButton())
             } else {
+                Button("Import") { model.importVideo() }
+                Button("Notes") {
+                    model.showNotes = true
+                    SpeakerNotesPanel.shared.show(model: model)
+                }
+                Button("Commands") { model.showCommandMenu = true }
+                if model.recoveredTakeMessage != nil {
+                    Button("Recover take") { model.adoptRecoveredTake() }
+                }
                 Button("Open") { model.openProject() }
                     .accessibilityLabel("Open")
                 Button("Save") {
@@ -85,7 +101,7 @@ struct RootView: View {
                 .font(.system(size: 12))
                 .foregroundStyle(model.lastError == nil ? PeloraTheme.mute : PeloraTheme.clay)
             Spacer()
-            Text("⌃⌥⌘R record   ⌃⌥⌘P pause")
+            Text("⌃⌥⌘R record   ⌃⌥⌘P pause   ⌃⌥⌘F flag   ⌘K commands")
                 .font(.system(size: 11))
                 .foregroundStyle(PeloraTheme.mute)
         }
@@ -97,6 +113,57 @@ struct RootView: View {
     private func timeLabel(_ time: Double) -> String {
         let total = Int(time)
         return String(format: "%02d:%02d", total / 60, total % 60)
+    }
+}
+
+private struct PlaybackKeys: NSViewRepresentable {
+    var model: AppModel
+
+    func makeNSView(context: Context) -> KeyCatcher {
+        let view = KeyCatcher()
+        view.model = model
+        return view
+    }
+
+    func updateNSView(_ nsView: KeyCatcher, context: Context) {
+        nsView.model = model
+    }
+}
+
+private final class KeyCatcher: NSView {
+    var model: AppModel?
+    private var monitor: Any?
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if monitor == nil {
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let model = self.model else { return event }
+                if NSApp.keyWindow?.firstResponder is NSTextView { return event }
+                guard event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty else { return event }
+                switch event.charactersIgnoringModifiers {
+                case "k":
+                    model.stopPlayback()
+                    return nil
+                case "l":
+                    if !model.isPlaying { model.togglePlayback() }
+                    return nil
+                case "j":
+                    model.playhead = max(0, model.playhead - 1)
+                    return nil
+                default:
+                    return event
+                }
+            }
+        }
+    }
+
+    override func removeFromSuperview() {
+        if let monitor {
+            NSEvent.removeMonitor(monitor)
+            self.monitor = nil
+        }
+        super.removeFromSuperview()
     }
 }
 

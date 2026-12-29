@@ -22,9 +22,10 @@ swiftc -parse-as-library -target arm64-apple-macos14.0 \
   -I "$BUILD" -L "$BUILD" -lPeloraCore \
   "${APP_SOURCES[@]}" \
   "$ROOT/Tools/PeloraHarness/main.swift" \
-  -framework AppKit -framework AVFoundation -framework CoreImage -framework CoreMedia \
+  -framework AppKit -framework AVFoundation -framework CoreImage -framework CoreMedia -framework Metal \
   -framework CoreVideo -framework ScreenCaptureKit -framework SwiftUI -framework Vision \
   -framework Speech -framework ApplicationServices -framework Carbon -framework UniformTypeIdentifiers \
+  -framework AVFAudio \
   -o "$BUILD/PeloraHarness"
 
 DYLD_LIBRARY_PATH="$BUILD" "$BUILD/PeloraHarness" "$OUT"

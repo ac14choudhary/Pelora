@@ -128,10 +128,545 @@ struct PeloraHarness {
             }
         }
 
+        let extras = try await extraChecks(document: reloaded, project: project, root: root)
+        results.append(contentsOf: extras)
+        failed += extras.filter { ($0["ok"] as? Bool) != true }.count
+
         return [
             "failed": failed,
             "exports": results
         ]
+    }
+
+    static func extraChecks(document: ProjectDocument, project: URL, root: URL) async throws -> [[String: Any]] {
+        var results: [[String: Any]] = []
+        for aspect in [AspectPreset.classic, .tall] {
+            var exportDoc = document
+            exportDoc.export.format = .mp4
+            exportDoc.style.aspect = aspect
+            exportDoc.export.longEdge = 640
+            exportDoc.export.fps = 24
+            let destination = root.appendingPathComponent("export-\(aspect.rawValue).mp4")
+            try await ExportService.export(document: exportDoc, projectDirectory: project, to: destination) { _ in }
+            results.append(try await inspect(url: destination, format: .mp4, aspect: aspect, expectedDuration: 2, expectedFPS: 24))
+        }
+
+        var prores = document
+        prores.export.format = .prores
+        prores.export.longEdge = 640
+        prores.export.fps = 24
+        let proresURL = root.appendingPathComponent("export-wide-prores.mov")
+        try await ExportService.export(document: prores, projectDirectory: project, to: proresURL) { _ in }
+        results.append(try await inspect(url: proresURL, format: .prores, aspect: .wide, expectedDuration: 2, expectedFPS: 24))
+
+        let music = project.appendingPathComponent("music/bed.m4a")
+        try FileManager.default.createDirectory(at: music.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try runFFmpeg(["-y", "-f", "lavfi", "-i", "sine=frequency=220:sample_rate=48000:duration=0.6", "-c:a", "aac", music.path])
+        var musical = document
+        musical.export.format = .mp4
+        musical.export.longEdge = 640
+        musical.export.fps = 24
+        var finish = musical.resolvedFinish
+        finish.musicFile = "music/bed.m4a"
+        finish.musicVolume = 0.3
+        finish.clickSounds = true
+        finish.loopCursor = true
+        finish.crop = Rect2(x: 0, y: 0, width: 0.48, height: 1)
+        musical.finish = finish
+        musical.zooms = []
+        musical.zoomSettings.enabled = false
+        let musicalURL = root.appendingPathComponent("export-finish.mp4")
+        try await ExportService.export(document: musical, projectDirectory: project, to: musicalURL) { _ in }
+        var musicalCheck = try await inspect(url: musicalURL, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
+        let asset = AVURLAsset(url: musicalURL)
+        let frames = try sampleFrames(asset: asset, times: [0.05, 1.95])
+        if frames.count == 2, let start = pointerCenter(frames[0]), let end = pointerCenter(frames[1]) {
+            let distance = hypot(start.x - end.x, start.y - end.y)
+            if distance > 80 {
+                musicalCheck["ok"] = false
+                musicalCheck["reasons"] = ["looped pointer ended \(Int(distance)) px from its start"]
+            }
+        } else {
+            musicalCheck["ok"] = false
+            musicalCheck["reasons"] = ["looped pointer was not visible at both ends"]
+        }
+        if frames.count == 2 {
+            let left = leftHalfIsWarm(frames[0])
+            if !left {
+                musicalCheck["ok"] = false
+                var reasons = musicalCheck["reasons"] as? [String] ?? []
+                reasons.append("crop did not keep the left side of the take")
+                musicalCheck["reasons"] = reasons
+            }
+        }
+        results.append(musicalCheck)
+
+        var finishedLook = document
+        finishedLook.export.format = .mp4
+        finishedLook.export.longEdge = 640
+        finishedLook.export.fps = 24
+        finishedLook.zooms = []
+        finishedLook.zoomSettings.enabled = false
+        finishedLook.style.showCaptions = true
+        finishedLook.captions = [
+            CaptionCue(takeID: document.takes[0].id, sourceStart: 0.2, sourceEnd: 1.6, text: "Pelora keeps the pointer")
+        ]
+        var look = finishedLook.resolvedFinish
+        look.deviceFrame = true
+        look.captionScale = 1.2
+        look.annotations = [
+            FilmAnnotation(
+                takeID: document.takes[0].id,
+                sourceStart: 0.1,
+                sourceEnd: 1.8,
+                kind: .label,
+                start: Vec2(x: 0.4, y: 0.4),
+                end: Vec2(x: 0.62, y: 0.55),
+                text: "Here"
+            )
+        ]
+        finishedLook.finish = look
+        let lookURL = root.appendingPathComponent("export-look.mp4")
+        try await ExportService.export(document: finishedLook, projectDirectory: project, to: lookURL) { _ in }
+        var lookCheck = try await inspect(url: lookURL, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
+        let lookFrames = try sampleFrames(asset: AVURLAsset(url: lookURL), times: [0.8])
+        if let frame = lookFrames.first, !containsBrightCaption(frame) {
+            lookCheck["ok"] = false
+            lookCheck["reasons"] = ["caption or label pixels were missing"]
+        }
+        results.append(lookCheck)
+
+        results.append(contentsOf: try await requiredChecks(document: document, project: project, root: root))
+        return results
+    }
+
+    static func requiredChecks(document: ProjectDocument, project: URL, root: URL) async throws -> [[String: Any]] {
+        var results: [[String: Any]] = []
+        let takeID = document.takes[0].id
+
+        var loupe = document
+        loupe.export.format = .mp4
+        loupe.export.longEdge = 640
+        loupe.export.fps = 24
+        loupe.zooms = []
+        loupe.zoomSettings.enabled = false
+        var loupeFinish = loupe.resolvedFinish
+        loupeFinish.focusGlass = true
+        loupeFinish.loupeSize = 0.34
+        loupeFinish.loupeStrength = 2.4
+        loupe.finish = loupeFinish
+        let loupeURL = root.appendingPathComponent("export-loupe.mp4")
+        try await ExportService.export(document: loupe, projectDirectory: project, to: loupeURL) { _ in }
+        var loupeCheck = try await inspect(url: loupeURL, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
+        let loupeFrames = try sampleFrames(asset: AVURLAsset(url: loupeURL), times: [0.7])
+        if let frame = loupeFrames.first, !containsLoupeRing(frame) {
+            loupeCheck["ok"] = false
+            loupeCheck["reasons"] = ["glass loupe ring was missing near the pointer"]
+        }
+        results.append(loupeCheck)
+
+        var covered = document
+        covered.export.format = .mp4
+        covered.export.longEdge = 640
+        covered.export.fps = 24
+        covered.zooms = []
+        covered.zoomSettings.enabled = false
+        var coverFinish = covered.resolvedFinish
+        coverFinish.hideSensitive = true
+        covered.finish = coverFinish
+        covered.masks = [
+            MaskRegion(
+                takeID: takeID,
+                sourceStart: 0,
+                sourceEnd: 2,
+                rect: Rect2(x: 0.42, y: 0.18, width: 0.16, height: 0.64),
+                label: "email",
+                blur: true
+            )
+        ]
+        let coverURL = root.appendingPathComponent("export-cover.mp4")
+        try await ExportService.export(document: covered, projectDirectory: project, to: coverURL) { _ in }
+        var coverCheck = try await inspect(url: coverURL, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
+        let plainURL = root.appendingPathComponent("export-plain.mp4")
+        var plain = covered
+        plain.masks = []
+        try await ExportService.export(document: plain, projectDirectory: project, to: plainURL) { _ in }
+        let coverFrames = try sampleFrames(asset: AVURLAsset(url: coverURL), times: [0.8])
+        let plainFrames = try sampleFrames(asset: AVURLAsset(url: plainURL), times: [0.8])
+        if let coveredFrame = coverFrames.first, let plainFrame = plainFrames.first,
+           midtoneCount(coveredFrame) <= midtoneCount(plainFrame) + 30 {
+            coverCheck["ok"] = false
+            coverCheck["reasons"] = ["blurred cover did not soften the color boundary"]
+        }
+        results.append(coverCheck)
+
+        var faces = document
+        faces.export.format = .mp4
+        faces.export.longEdge = 640
+        faces.export.fps = 24
+        faces.zooms = []
+        faces.zoomSettings.enabled = false
+        var faceFinish = faces.resolvedFinish
+        faceFinish.faceBlurTakes = [takeID]
+        faces.finish = faceFinish
+        faces.masks = [
+            MaskRegion(
+                takeID: takeID,
+                sourceStart: 0,
+                sourceEnd: 2,
+                rect: Rect2(x: 0.42, y: 0.18, width: 0.16, height: 0.64),
+                label: "face",
+                blur: true
+            )
+        ]
+        let faceURL = root.appendingPathComponent("export-face.mp4")
+        try await ExportService.export(document: faces, projectDirectory: project, to: faceURL) { _ in }
+        var faceCheck = try await inspect(url: faceURL, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
+        let faceFrames = try sampleFrames(asset: AVURLAsset(url: faceURL), times: [0.8])
+        if let faceFrame = faceFrames.first, let plainFrame = plainFrames.first,
+           midtoneCount(faceFrame) <= midtoneCount(plainFrame) + 30 {
+            faceCheck["ok"] = false
+            faceCheck["reasons"] = ["face blur did not soften the covered region"]
+        }
+        var faceOff = faces
+        var faceOffFinish = faceOff.resolvedFinish
+        faceOffFinish.faceBlurTakes = []
+        faceOff.finish = faceOffFinish
+        let faceOffURL = root.appendingPathComponent("export-face-off.mp4")
+        try await ExportService.export(document: faceOff, projectDirectory: project, to: faceOffURL) { _ in }
+        let faceOffFrames = try sampleFrames(asset: AVURLAsset(url: faceOffURL), times: [0.8])
+        if let offFrame = faceOffFrames.first, let plainFrame = plainFrames.first,
+           abs(midtoneCount(offFrame) - midtoneCount(plainFrame)) > 40 {
+            faceCheck["ok"] = false
+            var reasons = faceCheck["reasons"] as? [String] ?? []
+            reasons.append("face blur stayed on after the take toggle was turned off")
+            faceCheck["reasons"] = reasons
+        }
+        results.append(faceCheck)
+
+        var ripple = document
+        ripple.export.format = .mp4
+        ripple.export.longEdge = 640
+        ripple.export.fps = 24
+        ripple.zooms = []
+        ripple.zoomSettings.enabled = false
+        ripple.cursorStyle.clickHighlight = true
+        var rippleFinish = ripple.resolvedFinish
+        rippleFinish.clickMark = .ripple
+        rippleFinish.clickScale = 1.6
+        rippleFinish.clickTint = RGBAColor(r: 0.77, g: 0.42, b: 0.23)
+        ripple.finish = rippleFinish
+        let rippleURL = root.appendingPathComponent("export-ripple.mp4")
+        try await ExportService.export(document: ripple, projectDirectory: project, to: rippleURL) { _ in }
+        var rippleCheck = try await inspect(url: rippleURL, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
+        let rippleFrames = try sampleFrames(asset: AVURLAsset(url: rippleURL), times: [0.76])
+        if let frame = rippleFrames.first, clayCount(frame) < 18 {
+            rippleCheck["ok"] = false
+            rippleCheck["reasons"] = ["ripple click pixels were missing"]
+        }
+        results.append(rippleCheck)
+
+        var keys = document
+        keys.export.format = .mp4
+        keys.export.longEdge = 640
+        keys.export.fps = 24
+        keys.zooms = []
+        keys.zoomSettings.enabled = false
+        keys.style.showShortcuts = true
+        keys.takes[0].cursor.keys = [KeyEvent(time: 0.4, label: "⌘K", isShortcut: true, isTyping: false)]
+        var keyFinish = keys.resolvedFinish
+        keyFinish.shortcutKeycaps = true
+        keys.finish = keyFinish
+        let keysURL = root.appendingPathComponent("export-keys.mp4")
+        try await ExportService.export(document: keys, projectDirectory: project, to: keysURL) { _ in }
+        var keysCheck = try await inspect(url: keysURL, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
+        let keyFrames = try sampleFrames(asset: AVURLAsset(url: keysURL), times: [0.7])
+        if let frame = keyFrames.first, !containsShortcutKeycaps(frame) {
+            keysCheck["ok"] = false
+            keysCheck["reasons"] = ["shortcut keycaps were missing"]
+        }
+        results.append(keysCheck)
+
+        let cameraPoster = root.appendingPathComponent("camera.png")
+        try writeSolid(to: cameraPoster, width: 320, height: 240, red: 0.85, green: 0.12, blue: 0.72)
+        let cameraURL = project.appendingPathComponent("takes/one/camera.mov")
+        try runFFmpeg([
+            "-y", "-loop", "1", "-i", cameraPoster.path,
+            "-t", "2", "-r", "30", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            cameraURL.path
+        ])
+        var split = document
+        split.export.format = .mp4
+        split.export.longEdge = 640
+        split.export.fps = 24
+        split.zooms = []
+        split.zoomSettings.enabled = false
+        split.takes[0].cameraFile = "takes/one/camera.mov"
+        var splitFinish = split.resolvedFinish
+        splitFinish.cameraStage = .split
+        splitFinish.splitAxis = .sideBySide
+        split.finish = splitFinish
+        let splitURL = root.appendingPathComponent("export-split.mp4")
+        try await ExportService.export(document: split, projectDirectory: project, to: splitURL) { _ in }
+        var splitCheck = try await inspect(url: splitURL, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
+        let splitFrames = try sampleFrames(asset: AVURLAsset(url: splitURL), times: [0.8])
+        if let frame = splitFrames.first, magentaCount(frame, region: .right) < 80 {
+            splitCheck["ok"] = false
+            splitCheck["reasons"] = ["side-by-side camera pane was missing"]
+        }
+        results.append(splitCheck)
+
+        var stacked = split
+        var stackedFinish = stacked.resolvedFinish
+        stackedFinish.splitAxis = .stacked
+        stacked.finish = stackedFinish
+        stacked.layouts = [
+            LayoutSegment(outputStart: 0, outputEnd: 2, webcam: stacked.style.webcam, stage: .split, splitAxis: .stacked)
+        ]
+        let stackedURL = root.appendingPathComponent("export-stacked.mp4")
+        try await ExportService.export(document: stacked, projectDirectory: project, to: stackedURL) { _ in }
+        var stackedCheck = try await inspect(url: stackedURL, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
+        let stackedFrames = try sampleFrames(asset: AVURLAsset(url: stackedURL), times: [0.8])
+        if let frame = stackedFrames.first, magentaCount(frame, region: .bottom) < 80 {
+            stackedCheck["ok"] = false
+            stackedCheck["reasons"] = ["stacked camera pane was missing"]
+        }
+        results.append(stackedCheck)
+
+        var prores = document
+        prores.export.format = .prores
+        prores.export.proresProfile = .fourFourFour
+        prores.export.longEdge = 640
+        prores.export.fps = 24
+        prores.zooms = []
+        var alphaFinish = prores.resolvedFinish
+        alphaFinish.transparentBackdrop = true
+        prores.finish = alphaFinish
+        let proresURL = root.appendingPathComponent("export-prores-4444.mov")
+        try await ExportService.export(document: prores, projectDirectory: project, to: proresURL) { _ in }
+        var proresCheck = try await inspect(url: proresURL, format: .prores, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
+        let probe = try probeVideo(proresURL)
+        if !probe.contains("4444") && !probe.lowercased().contains("prores") {
+            proresCheck["ok"] = false
+            proresCheck["reasons"] = ["ProRes 4444 profile was missing: \(probe)"]
+        }
+        let alphaPNG = root.appendingPathComponent("prores-alpha.png")
+        try runFFmpeg(["-y", "-ss", "0.4", "-i", proresURL.path, "-frames:v", "1", "-pix_fmt", "rgba", alphaPNG.path])
+        if let alphaImage = loadPNG(alphaPNG), cornerAlpha(alphaImage) > 40 {
+            proresCheck["ok"] = false
+            var reasons = proresCheck["reasons"] as? [String] ?? []
+            reasons.append("transparent backdrop did not keep alpha")
+            proresCheck["reasons"] = reasons
+            proresCheck["ok"] = false
+        }
+        results.append(proresCheck)
+
+        let sharpPoster = root.appendingPathComponent("sharp.png")
+        try writePoster(to: sharpPoster, width: 1280, height: 720)
+        let sharpMovie = root.appendingPathComponent("sharp.mov")
+        try runFFmpeg([
+            "-y", "-loop", "1", "-i", sharpPoster.path,
+            "-t", "1", "-r", "24", "-c:v", "libx264", "-pix_fmt", "yuv420p",
+            sharpMovie.path
+        ])
+        let sampler = MediaSampler()
+        var sharpCheck: [String: Any] = ["file": "sharp.mov", "format": "source", "aspect": "16:9", "ok": true]
+        if let image = sampler.image(at: 0.2, url: sharpMovie), image.width != 1280 || image.height != 720 {
+            sharpCheck["ok"] = false
+            sharpCheck["reasons"] = ["decoded frame was \(image.width)x\(image.height), not the native 1280x720"]
+        } else if sampler.image(at: 0.2, url: sharpMovie) == nil {
+            sharpCheck["ok"] = false
+            sharpCheck["reasons"] = ["could not decode the native source frame"]
+        }
+        results.append(sharpCheck)
+        return results
+    }
+
+    enum SampleRegion { case right, bottom }
+
+    static func containsLoupeRing(_ image: CGImage) -> Bool {
+        let pixels = rgba(image)
+        let w = image.width
+        let h = image.height
+        var white = 0
+        // rgba() stores the visual top in the high rows. The pointer sits in the visual top-left.
+        for y in (h / 2)..<(h - h / 12) {
+            for x in (w / 12)..<(w / 2) {
+                let i = (y * w + x) * 4
+                if pixels[i] > 230 && pixels[i + 1] > 230 && pixels[i + 2] > 230 {
+                    white += 1
+                }
+            }
+        }
+        return white > 40
+    }
+
+    static func midtoneCount(_ image: CGImage) -> Int {
+        let pixels = rgba(image)
+        let w = image.width
+        let h = image.height
+        var count = 0
+        for y in (h / 3)..<(h * 2 / 3) {
+            for x in (w * 2 / 5)..<(w * 3 / 5) {
+                let i = (y * w + x) * 4
+                let r = Int(pixels[i])
+                let g = Int(pixels[i + 1])
+                let b = Int(pixels[i + 2])
+                let spread = max(r, g, b) - min(r, g, b)
+                if spread < 70 && r > 40 && r < 210 { count += 1 }
+            }
+        }
+        return count
+    }
+
+    static func clayCount(_ image: CGImage) -> Int {
+        let pixels = rgba(image)
+        var count = 0
+        for i in stride(from: 0, to: pixels.count, by: 4) {
+            let r = Int(pixels[i])
+            let g = Int(pixels[i + 1])
+            let b = Int(pixels[i + 2])
+            if r > 140 && g > 60 && g < 160 && b < 110 && r > g && g > b { count += 1 }
+        }
+        return count
+    }
+
+    static func containsShortcutKeycaps(_ image: CGImage) -> Bool {
+        let pixels = rgba(image)
+        let w = image.width
+        let h = image.height
+        var dark = 0
+        var bright = 0
+        // rgba() stores the visual bottom in the low rows, where the keycaps sit.
+        for y in 16..<90 {
+            for x in (w / 3)..<(w * 2 / 3) {
+                let i = (y * w + x) * 4
+                let r = Int(pixels[i])
+                let g = Int(pixels[i + 1])
+                let b = Int(pixels[i + 2])
+                if r < 90 && g < 90 && b < 90 { dark += 1 }
+                if r > 220 && g > 220 && b > 220 { bright += 1 }
+            }
+        }
+        return dark > 40 && bright > 20
+    }
+
+    static func magentaCount(_ image: CGImage, region: SampleRegion) -> Int {
+        let pixels = rgba(image)
+        let w = image.width
+        let h = image.height
+        var count = 0
+        let y0 = region == .bottom ? (h * 2 / 3) : (h / 4)
+        let y1 = region == .bottom ? (h - 8) : (h * 3 / 4)
+        let x0 = region == .right ? (w * 2 / 3) : (w / 4)
+        let x1 = region == .right ? (w - 8) : (w * 3 / 4)
+        for y in y0..<y1 {
+            for x in x0..<x1 {
+                let i = (y * w + x) * 4
+                let r = Int(pixels[i])
+                let g = Int(pixels[i + 1])
+                let b = Int(pixels[i + 2])
+                if r > 140 && b > 120 && g < 110 { count += 1 }
+            }
+        }
+        return count
+    }
+
+    static func cornerAlpha(_ image: CGImage) -> Int {
+        let pixels = rgba(image)
+        return Int(pixels[3])
+    }
+
+    static func loadPNG(_ url: URL) -> CGImage? {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(source, 0, nil)
+    }
+
+    static func probeVideo(_ url: URL) throws -> String {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/opt/homebrew/bin/ffprobe")
+        process.arguments = ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,profile,pix_fmt", "-of", "csv=p=0", url.path]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        try process.run()
+        process.waitUntilExit()
+        return String(data: pipe.fileHandleForReading.readDataToEndOfFile(), encoding: .utf8) ?? ""
+    }
+
+    static func writeSolid(to url: URL, width: Int, height: Int, red: CGFloat, green: CGFloat, blue: CGFloat) throws {
+        guard let ctx = CGContext(
+            data: nil,
+            width: width,
+            height: height,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { throw HarnessError("could not draw the camera poster") }
+        ctx.setFillColor(CGColor(red: red, green: green, blue: blue, alpha: 1))
+        ctx.fill(CGRect(x: 0, y: 0, width: width, height: height))
+        guard let image = ctx.makeImage(),
+              let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.png" as CFString, 1, nil) else {
+            throw HarnessError("could not write the camera poster")
+        }
+        CGImageDestinationAddImage(dest, image, nil)
+        if !CGImageDestinationFinalize(dest) {
+            throw HarnessError("could not finish the camera poster")
+        }
+    }
+
+    static func leftHalfIsWarm(_ image: CGImage) -> Bool {
+        let pixels = rgba(image)
+        let w = image.width
+        let h = image.height
+        var warm = 0
+        var cool = 0
+        for y in (h / 4)..<(h * 3 / 4) {
+            for x in (w / 5)..<(w * 2 / 5) {
+                let i = (y * w + x) * 4
+                let r = Int(pixels[i])
+                let g = Int(pixels[i + 1])
+                let b = Int(pixels[i + 2])
+                if r > 120 && r > b + 20 { warm += 1 }
+                if b > 140 && b > r + 20 { cool += 1 }
+                _ = g
+            }
+        }
+        return warm + cool > 40
+    }
+
+    static func containsBrightCaption(_ image: CGImage) -> Bool {
+        let pixels = rgba(image)
+        let w = image.width
+        let h = image.height
+        var bright = 0
+        for y in 0..<h {
+            for x in (w / 4)..<(w * 3 / 4) {
+                let i = (y * w + x) * 4
+                if pixels[i] > 220 && pixels[i + 1] > 220 && pixels[i + 2] > 220 { bright += 1 }
+            }
+        }
+        return bright > 80
+    }
+
+    static func pointerCenter(_ image: CGImage) -> CGPoint? {
+        let pixels = rgba(image)
+        let w = image.width
+        var sumX = 0
+        var sumY = 0
+        var count = 0
+        for y in 0..<image.height {
+            for x in 0..<w {
+                let i = (y * w + x) * 4
+                if pixels[i] > 230 && pixels[i + 1] > 230 && pixels[i + 2] > 230 {
+                    sumX += x
+                    sumY += y
+                    count += 1
+                }
+            }
+        }
+        guard count > 8 else { return nil }
+        return CGPoint(x: sumX / count, y: sumY / count)
     }
 
     static func inspect(
@@ -139,7 +674,8 @@ struct PeloraHarness {
         format: ExportFormat,
         aspect: AspectPreset,
         expectedDuration: Double,
-        expectedFPS: Int
+        expectedFPS: Int,
+        expectZoom: Bool = true
     ) async throws -> [String: Any] {
         let canvas = CanvasMath.size(aspect: aspect, longEdge: 640)
         var expectedWidth = canvas.width
@@ -222,7 +758,7 @@ struct PeloraHarness {
             if !containsPointer(zoomed) {
                 reasons.append("pointer overlay missing")
             }
-            if !looksZoomedTowardTopLeft(zoomed) {
+            if expectZoom && !looksZoomedTowardTopLeft(zoomed) {
                 reasons.append("zoom crop did not favor the top-left action")
             }
         }

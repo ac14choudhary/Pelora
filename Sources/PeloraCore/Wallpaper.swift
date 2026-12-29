@@ -45,6 +45,20 @@ public enum WallpaperLibrary {
             base: RGBAColor(r: 0.16, g: 0.18, b: 0.20),
             accent: RGBAColor(r: 0.28, g: 0.42, b: 0.44),
             warmth: 0.2
+        ),
+        GeneratedWallpaper(
+            id: "fog",
+            name: "Fog",
+            base: RGBAColor(r: 0.90, g: 0.91, b: 0.89),
+            accent: RGBAColor(r: 0.62, g: 0.68, b: 0.70),
+            warmth: 0.1
+        ),
+        GeneratedWallpaper(
+            id: "ember",
+            name: "Ember",
+            base: RGBAColor(r: 0.28, g: 0.16, b: 0.14),
+            accent: RGBAColor(r: 0.72, g: 0.40, b: 0.28),
+            warmth: 0.85
         )
     ]
 

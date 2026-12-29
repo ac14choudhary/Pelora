@@ -12,18 +12,29 @@ final class MicrophoneRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDe
     private var started = false
     private var audioTime = CMTime.zero
     private(set) var outputURL: URL?
+    private(set) var level: Float = 0
 
-    func start(to url: URL, clock: RecordingClock) throws {
+    static func devices() -> [AVCaptureDevice] {
+        AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.microphone, .external],
+            mediaType: .audio,
+            position: .unspecified
+        ).devices
+    }
+
+    func start(to url: URL, clock: RecordingClock, deviceID: String? = nil, stereo: Bool = false) throws {
         self.clock = clock
         outputURL = url
         started = false
         audioTime = .zero
+        level = 0
         try? FileManager.default.removeItem(at: url)
 
         session.beginConfiguration()
         session.inputs.forEach { session.removeInput($0) }
         session.outputs.forEach { session.removeOutput($0) }
-        guard let device = AVCaptureDevice.default(for: .audio) else {
+        let chosen = deviceID.flatMap { id in Self.devices().first { $0.uniqueID == id } }
+        guard let device = chosen ?? AVCaptureDevice.default(for: .audio) else {
             session.commitConfiguration()
             throw RecorderError.microphoneUnavailable
         }
@@ -34,6 +45,14 @@ final class MicrophoneRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDe
         }
         session.addInput(deviceInput)
         let output = AVCaptureAudioDataOutput()
+        output.audioSettings = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: 48_000,
+            AVNumberOfChannelsKey: stereo ? 2 : 1,
+            AVLinearPCMBitDepthKey: 16,
+            AVLinearPCMIsFloatKey: false,
+            AVLinearPCMIsBigEndianKey: false
+        ]
         output.setSampleBufferDelegate(self, queue: queue)
         guard session.canAddOutput(output) else {
             session.commitConfiguration()
@@ -43,11 +62,12 @@ final class MicrophoneRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDe
         session.commitConfiguration()
 
         let assetWriter = try AVAssetWriter(outputURL: url, fileType: .m4a)
+        assetWriter.movieFragmentInterval = CMTime(seconds: 2, preferredTimescale: 600)
         let audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: [
             AVFormatIDKey: kAudioFormatMPEG4AAC,
             AVSampleRateKey: 48_000,
-            AVNumberOfChannelsKey: 1,
-            AVEncoderBitRateKey: 128_000
+            AVNumberOfChannelsKey: stereo ? 2 : 1,
+            AVEncoderBitRateKey: stereo ? 192_000 : 128_000
         ])
         audioInput.expectsMediaDataInRealTime = true
         if assetWriter.canAdd(audioInput) {
@@ -87,6 +107,7 @@ final class MicrophoneRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDe
         from connection: AVCaptureConnection
     ) {
         guard let clock, !clock.isPaused else { return }
+        updateLevel(sampleBuffer)
         lock.lock()
         defer { lock.unlock() }
         guard let writer, let input else { return }
@@ -117,6 +138,23 @@ final class MicrophoneRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDe
                 audioTime = CMTimeAdd(stamped, duration)
             }
         }
+    }
+
+    private func updateLevel(_ sampleBuffer: CMSampleBuffer) {
+        guard let block = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
+        let length = CMBlockBufferGetDataLength(block)
+        guard length > 1 else { return }
+        var data = [Int16](repeating: 0, count: min(length / 2, 2048))
+        let byteCount = data.count * 2
+        data.withUnsafeMutableBytes { raw in
+            if let base = raw.baseAddress {
+                CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: byteCount, destination: base)
+            }
+        }
+        let peak = data.map { abs(Float($0) / Float(Int16.max)) }.max() ?? 0
+        lock.lock()
+        level = peak
+        lock.unlock()
     }
 
     private static func audioDuration(_ sampleBuffer: CMSampleBuffer) -> CMTime {

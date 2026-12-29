@@ -15,22 +15,84 @@ struct PeloraApp: App {
                         fitWindowToVisibleScreen()
                     }
                 }
+                .onOpenURL { url in
+                    model.handleOpenURL(url)
+                }
         }
         .defaultSize(width: 1180, height: 740)
         .commands {
             CommandGroup(replacing: .newItem) {
+                Button("New Take…") { model.showRecorder = true }
+                    .keyboardShortcut("n")
                 Button("Open Film…") { model.openProject() }
                     .keyboardShortcut("o")
-                Button("Save Film") {
-                    do {
-                        try model.save()
-                        model.statusMessage = "Film saved."
-                        model.lastError = nil
-                    } catch {
-                        model.lastError = error.localizedDescription
+                Menu("Open Recent") {
+                    if model.recentProjects.isEmpty {
+                        Button("No recent films") {}
+                            .disabled(true)
+                    }
+                    ForEach(model.recentProjects, id: \.self) { url in
+                        Button(url.deletingPathExtension().lastPathComponent) {
+                            model.openRecent(url)
+                        }
                     }
                 }
+                Button("Import Video…") { model.importVideo() }
+                    .keyboardShortcut("i", modifiers: [.command, .shift])
+                Divider()
+                Button("Save Film") { model.saveFromMenu() }
                     .keyboardShortcut("s")
+            }
+            CommandGroup(replacing: .undoRedo) {
+                Button("Undo") { model.undo() }
+                    .keyboardShortcut("z")
+                Button("Redo") { model.redo() }
+                    .keyboardShortcut("z", modifiers: [.command, .shift])
+            }
+            CommandGroup(after: .pasteboard) {
+                Button("Copy This Frame") { model.copyCurrentFrame() }
+                    .keyboardShortcut("c", modifiers: [.command, .shift])
+            }
+            CommandGroup(after: .sidebar) {
+                Button(model.isPlaying ? "Pause" : "Play") { model.togglePlayback() }
+                    .keyboardShortcut(.space, modifiers: [])
+                Button("Find a Command…") { model.showCommandMenu = true }
+                    .keyboardShortcut("k")
+                Button("Speaker Notes") {
+                    model.showNotes = true
+                    SpeakerNotesPanel.shared.show(model: model)
+                }
+                Button("Shortcuts") { model.showShortcutList = true }
+                    .keyboardShortcut("/", modifiers: [.command])
+            }
+            CommandMenu("Take") {
+                Button("New Take…") { model.showRecorder = true }
+                Button(model.isPaused ? "Resume Take" : "Pause Take") { model.togglePause() }
+                    .disabled(!model.isRecording)
+                Button("Finish Take") {
+                    Task { await model.finishRecording() }
+                }
+                .disabled(!model.isRecording)
+                Button("Flag This Moment") { model.flagMoment() }
+                    .disabled(!model.isRecording)
+                Divider()
+                Button("Split at Playhead") { model.splitAtPlayhead() }
+                    .keyboardShortcut("b")
+                Button("Add a Zoom") { model.addManualZoom() }
+                Button("Add a Cover") { model.addManualMask() }
+            }
+            CommandMenu("Export") {
+                Button("Export Film…") { model.showExporter = true }
+                    .keyboardShortcut("e")
+                    .disabled(model.document.takes.isEmpty)
+                Button("Copy This Frame") { model.copyCurrentFrame() }
+                    .disabled(model.document.takes.isEmpty)
+                Button("Save Captions…") { model.exportCaptions() }
+                    .disabled(model.document.captions.isEmpty)
+            }
+            CommandGroup(replacing: .help) {
+                Button("Pelora Shortcuts") { model.showShortcutList = true }
+                    .keyboardShortcut("?", modifiers: [.command])
             }
         }
 

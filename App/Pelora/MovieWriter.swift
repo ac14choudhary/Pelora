@@ -24,6 +24,8 @@ final class MovieWriter: @unchecked Sendable {
         _ = fps
         try? FileManager.default.removeItem(at: url)
         writer = try AVAssetWriter(outputURL: url, fileType: .mov)
+        // Fragments keep a playable file if the take is interrupted.
+        writer.movieFragmentInterval = CMTime(seconds: 2, preferredTimescale: 600)
 
         let videoSettings: [String: Any] = [
             AVVideoCodecKey: AVVideoCodecType.h264,
@@ -54,7 +56,7 @@ final class MovieWriter: @unchecked Sendable {
                 AVFormatIDKey: kAudioFormatMPEG4AAC,
                 AVSampleRateKey: 48_000,
                 AVNumberOfChannelsKey: 2,
-                AVEncoderBitRateKey: 160_000
+                AVEncoderBitRateKey: 192_000
             ]
             let audio = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
             audio.expectsMediaDataInRealTime = true

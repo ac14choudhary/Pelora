@@ -10,6 +10,13 @@ struct RecordingOptions {
     var camera: Bool
     var countdown: Int
     var fps: Int
+    var microphoneID: String? = nil
+    var stereoMicrophone: Bool = false
+    var cameraHeight: Int = 720
+    var cameraID: String? = nil
+    var excludeNotifications: Bool = true
+    var hideDesktopIcons: Bool = false
+    var audioAppBundleIDs: [String] = []
 }
 
 struct FinishedTake {
@@ -23,6 +30,8 @@ final class CaptureCoordinator {
     private let cursor = CursorEventRecorder()
     private let camera = WebcamRecorder()
     private let microphone = MicrophoneRecorder()
+    private let device = DeviceRecorder()
+    private let appAudio = AppAudioCapture()
     private let clock = RecordingClock()
     private(set) var isRecording = false
     private var takeDirectory: URL?
@@ -58,28 +67,56 @@ final class CaptureCoordinator {
 
         clock.start()
         let screenURL = directory.appendingPathComponent("screen.mov")
-        let systemURL = options.systemAudio ? directory.appendingPathComponent("system.m4a") : nil
+        let appAudioOnly = options.systemAudio && !options.audioAppBundleIDs.isEmpty
+        let systemURL = options.systemAudio && !appAudioOnly ? directory.appendingPathComponent("screen.mov") : nil
+        DesktopChrome.hideIconsIfNeeded(options.hideDesktopIcons)
+        writeMarker(directory: directory, project: projectDirectory, options: options)
         do {
-            try await screen.start(
-                target: options.target,
-                screenURL: screenURL,
-                systemAudioURL: systemURL,
-                clock: clock,
-                fps: options.fps
-            )
-
-            cursor.start(clock: clock, geometry: screen.geometryBox)
+            if case .device(let uniqueID) = options.target {
+                try device.start(uniqueID: uniqueID, to: screenURL, clock: clock)
+            } else {
+                try await screen.start(
+                    target: options.target,
+                    screenURL: screenURL,
+                    systemAudioURL: systemURL,
+                    clock: clock,
+                    fps: options.fps,
+                    excludeNotifications: options.excludeNotifications,
+                    audioAppBundleIDs: options.audioAppBundleIDs
+                )
+                cursor.start(clock: clock, geometry: screen.geometryBox)
+            }
+            if appAudioOnly {
+                try await appAudio.start(
+                    bundleIDs: options.audioAppBundleIDs,
+                    to: directory.appendingPathComponent("system.m4a"),
+                    clock: clock
+                )
+            }
 
             if options.camera {
-                try camera.start(to: directory.appendingPathComponent("camera.mov"), clock: clock)
+                try camera.start(
+                    to: directory.appendingPathComponent("camera.mov"),
+                    clock: clock,
+                    height: options.cameraHeight,
+                    deviceID: options.cameraID
+                )
             }
             if options.microphone {
-                try microphone.start(to: directory.appendingPathComponent("microphone.m4a"), clock: clock)
+                try microphone.start(
+                    to: directory.appendingPathComponent("microphone.m4a"),
+                    clock: clock,
+                    deviceID: options.microphoneID,
+                    stereo: options.stereoMicrophone
+                )
             }
             isRecording = true
         } catch {
+            DesktopChrome.restoreIcons()
             _ = cursor.stop()
             await screen.stop()
+            await device.stop()
+            await appAudio.stop()
             if options.camera {
                 await camera.stop()
             }
@@ -106,31 +143,58 @@ final class CaptureCoordinator {
         isRecording = false
         let track = cursor.stop()
         await screen.stop()
+        await device.stop()
+        await appAudio.stop()
         if options?.camera == true {
             await camera.stop()
         }
         if options?.microphone == true {
             await microphone.stop()
         }
+        DesktopChrome.restoreIcons()
         guard let directory = takeDirectory else { throw RecorderError.writerFailed }
         let geometry = screen.geometry
+        let deviceTake = if case .device = options?.target { true } else { false }
         let duration = max(clock.now(), screen.recordedDuration, track.duration, 0.2)
         let take = Take(
             name: name,
             duration: duration,
-            pixelWidth: geometry.pixelWidth,
-            pixelHeight: geometry.pixelHeight,
+            pixelWidth: deviceTake ? device.pixelWidth : geometry.pixelWidth,
+            pixelHeight: deviceTake ? device.pixelHeight : geometry.pixelHeight,
             screenFile: relative(directory.appendingPathComponent("screen.mov")),
             cameraFile: options?.camera == true ? relative(directory.appendingPathComponent("camera.mov")) : nil,
             microphoneFile: options?.microphone == true ? relative(directory.appendingPathComponent("microphone.m4a")) : nil,
-            systemAudioFile: options?.systemAudio == true ? relative(directory.appendingPathComponent("screen.mov")) : nil,
+            systemAudioFile: systemAudioPath(directory: directory),
             cursor: track
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(track)
         try data.write(to: directory.appendingPathComponent("cursor.json"), options: .atomic)
+        try? FileManager.default.removeItem(at: directory.appendingPathComponent("in-progress.json"))
         return FinishedTake(take: take, directory: directory)
+    }
+
+    var microphoneLevel: Float { microphone.level }
+
+    private func writeMarker(directory: URL, project: URL, options: RecordingOptions) {
+        let marker: [String: Any] = [
+            "project": project.path,
+            "camera": options.camera,
+            "microphone": options.microphone,
+            "systemAudio": options.systemAudio
+        ]
+        if let data = try? JSONSerialization.data(withJSONObject: marker) {
+            try? data.write(to: directory.appendingPathComponent("in-progress.json"), options: .atomic)
+        }
+    }
+
+    private func systemAudioPath(directory: URL) -> String? {
+        guard options?.systemAudio == true else { return nil }
+        if let ids = options?.audioAppBundleIDs, !ids.isEmpty {
+            return relative(directory.appendingPathComponent("system.m4a"))
+        }
+        return relative(directory.appendingPathComponent("screen.mov"))
     }
 
     private func relative(_ url: URL) -> String {

@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Foundation
 import PeloraCore
 import ScreenCaptureKit
@@ -27,8 +28,29 @@ final class AppModel {
     var displays: [SCDisplay] = []
     var windows: [SCWindow] = []
     var lastError: String?
+    var presets: [LookPreset] = []
+    var speakerNotes = ""
+    var showNotes = false
+    var notesFontSize = 16.0
+    var notesOpacity = 1.0
+    var notesScroll = 0.0
+    var showCommandMenu = false
+    var commandQuery = ""
+    var waveform: [Float] = []
+    var timelineZoom = 1.0
+    var selectedLayoutID: UUID?
+    var lastRecordingOptions: RecordingOptions?
+    var recoveredTakeMessage: String?
+    var micLevel: Float = 0
+    var solidHex = "#F5F0E6"
+    var captionHex = "#F5F0E6"
+    var clickHex = "#C46A3A"
+    var recentProjects: [URL] = []
+    var showShortcutList = false
 
     let capture = CaptureCoordinator()
+    private var undoStack: [ProjectDocument] = []
+    private var redoStack: [ProjectDocument] = []
     let hotkeys = HotkeyCenter()
     private var recordTimer: Timer?
     private var playTimer: Timer?
@@ -51,8 +73,48 @@ final class AppModel {
         hotkeys.onPause = { [weak self] in
             Task { @MainActor in self?.togglePause() }
         }
+        hotkeys.onFlag = { [weak self] in
+            Task { @MainActor in self?.flagMoment() }
+        }
         hotkeys.start()
+        loadPresets()
+        applyLastLookIfEmpty()
+        loadRecents()
+        recoverInterruptedTakes()
         Task { await refreshSources() }
+    }
+
+    var finish: FilmFinish {
+        get { document.resolvedFinish }
+        set { document.finish = newValue }
+    }
+
+    func checkpoint() {
+        undoStack.append(document)
+        if undoStack.count > 40 { undoStack.removeFirst() }
+        redoStack.removeAll()
+    }
+
+    func undo() {
+        guard let previous = undoStack.popLast() else { return }
+        redoStack.append(document)
+        document = previous
+        playhead = min(playhead, document.timeline.outputDuration)
+    }
+
+    func redo() {
+        guard let next = redoStack.popLast() else { return }
+        undoStack.append(document)
+        document = next
+        playhead = min(playhead, document.timeline.outputDuration)
+    }
+
+    func flagMoment() {
+        guard isRecording else { return }
+        var finish = document.resolvedFinish
+        finish.flags.append(capture.elapsed)
+        document.finish = finish
+        statusMessage = "Flagged \(String(format: "%.1f", capture.elapsed))s."
     }
 
     func refreshSources() async {
@@ -105,19 +167,28 @@ final class AppModel {
                 statusMessage = "Camera permission was not granted. The take continues without the camera."
             }
         }
+        if lowDiskSpace() {
+            lastError = "This Mac is low on disk space. Free some room before recording."
+            return
+        }
         do {
             let project = try ensureProject()
+            RecordingHUD.shared.show(model: self)
+            lastRecordingOptions = options
             try await capture.start(options, into: project)
             isRecording = true
+            if showNotes { SpeakerNotesPanel.shared.show(model: self) }
             isPaused = false
             showRecorder = false
             statusMessage = "Recording. The pointer is stored separately from the picture."
             recordTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
                 Task { @MainActor in
                     self?.elapsed = self?.capture.elapsed ?? 0
+                    self?.micLevel = self?.capture.microphoneLevel ?? 0
                 }
             }
         } catch {
+            RecordingHUD.shared.hide()
             lastError = error.localizedDescription
             statusMessage = error.localizedDescription
         }
@@ -148,17 +219,63 @@ final class AppModel {
             playhead = max(0, document.timeline.outputDuration - finished.take.duration)
             isRecording = false
             isPaused = false
+            RecordingHUD.shared.hide()
+            SpeakerNotesPanel.shared.hide()
+            if let take = document.takes.last {
+                document.style.aspect = AutoAspect.nearest(width: take.pixelWidth, height: take.pixelHeight)
+            }
             statusMessage = "Take \(index) is on the film. Zooms were planned from clicks and typing."
             try save()
+            refreshWaveform()
         } catch {
             lastError = error.localizedDescription
             isRecording = false
+            RecordingHUD.shared.hide()
+        }
+    }
+
+    func discardRecording() async {
+        guard isRecording else { return }
+        recordTimer?.invalidate()
+        recordTimer = nil
+        _ = try? await capture.stop(name: "Discarded")
+        isRecording = false
+        isPaused = false
+        RecordingHUD.shared.hide()
+        SpeakerNotesPanel.shared.hide()
+        statusMessage = "Take discarded."
+    }
+
+    func restartRecording() async {
+        guard let options = lastRecordingOptions else { return }
+        await discardRecording()
+        await startRecording(options)
+    }
+
+    func saveFromMenu() {
+        do {
+            try save()
+            statusMessage = "Film saved."
+            lastError = nil
+        } catch {
+            lastError = error.localizedDescription
         }
     }
 
     func save() throws {
         let url = try ensureProject()
+        var finish = document.resolvedFinish
+        finish.playhead = playhead
+        document.finish = finish
+        let manifest = url.appendingPathComponent(ProjectPackage.manifestName)
+        let backup = url.appendingPathComponent("manifest.bak")
+        if FileManager.default.fileExists(atPath: manifest.path) {
+            try? FileManager.default.removeItem(at: backup)
+            try? FileManager.default.copyItem(at: manifest, to: backup)
+        }
         try ProjectPackage.write(document, to: url)
+        persistLastLook()
+        rememberRecent(url)
     }
 
     func openProject() {
@@ -172,14 +289,17 @@ final class AppModel {
             document = try ProjectPackage.read(from: url)
             projectURL = url
             selectedClipID = document.timeline.clips.first?.id
-            playhead = 0
+            playhead = min(document.resolvedFinish.playhead, document.timeline.outputDuration)
             statusMessage = "Opened \(document.name)."
+            rememberRecent(url)
+            refreshWaveform()
         } catch {
             lastError = error.localizedDescription
         }
     }
 
     func splitAtPlayhead() {
+        checkpoint()
         if let id = document.timeline.split(atOutputTime: playhead) {
             selectedClipID = id
         }
@@ -187,6 +307,7 @@ final class AppModel {
 
     func deleteSelectedClip() {
         guard let selectedClipID else { return }
+        checkpoint()
         document.timeline.delete(clipID: selectedClipID)
         self.selectedClipID = document.timeline.clips.first?.id
         playhead = min(playhead, document.timeline.outputDuration)
@@ -269,6 +390,7 @@ final class AppModel {
 
     func addManualZoom() {
         guard let moment = document.timeline.locate(outputTime: playhead) else { return }
+        checkpoint()
         let zoom = ZoomSegment(
             takeID: moment.clip.takeID,
             sourceStart: moment.sourceTime,
@@ -283,6 +405,7 @@ final class AppModel {
     }
 
     func deleteCaptionAndCut(_ cue: CaptionCue) {
+        checkpoint()
         var cues = document.captions
         CaptionEditor.applyDeletions(cueIDs: [cue.id], cues: &cues, timeline: &document.timeline)
         document.captions = cues
@@ -316,7 +439,10 @@ final class AppModel {
         guard let image = sampler.image(at: moment.sourceTime, url: url) else { return }
         let masks = VisionRedactor.masks(in: image, takeID: take.id, sourceTime: moment.sourceTime)
         document.masks.append(contentsOf: masks)
-        statusMessage = masks.isEmpty ? "No sensitive text stood out on this frame." : "Covered \(masks.count) sensitive regions. Review them before export."
+        var finish = document.resolvedFinish
+        finish.hideSensitive = true
+        document.finish = finish
+        statusMessage = masks.isEmpty ? "No sensitive text stood out on this frame." : "Covered \(masks.count) sensitive regions. Review the film before you share it."
     }
 
     func exportFilm() async {
@@ -348,4 +474,590 @@ final class AppModel {
     private func momentSourceCursor(_ moment: LocatedMoment) -> Vec2 {
         document.take(id: moment.clip.takeID)?.cursor.sample(at: moment.sourceTime).position ?? Vec2(x: 0.5, y: 0.5)
     }
+
+    func speedUpTyping() {
+        guard let clip = selectedClip, let take = document.take(id: clip.takeID) else { return }
+        let spans = TypingPace.segments(track: take.cursor)
+        guard !spans.isEmpty else {
+            statusMessage = "No long typing stretch stood out on this take."
+            return
+        }
+        checkpoint()
+        for span in spans.reversed() {
+            if let endTime = document.timeline.outputTime(takeID: take.id, sourceTime: span.end) {
+                _ = document.timeline.split(atOutputTime: endTime)
+            }
+            if let startTime = document.timeline.outputTime(takeID: take.id, sourceTime: span.start) {
+                _ = document.timeline.split(atOutputTime: startTime)
+            }
+            if let midTime = document.timeline.outputTime(takeID: take.id, sourceTime: (span.start + span.end) / 2),
+               let mid = document.timeline.locate(outputTime: midTime) {
+                document.timeline.setSpeed(clipID: mid.clip.id, speed: 2.5)
+            }
+        }
+        statusMessage = "Typing stretches now play at 2.5×."
+        playhead = min(playhead, document.timeline.outputDuration)
+    }
+
+    func importVideo() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie]
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose a video to add as a take."
+        guard panel.runModal() == .OK, let source = panel.url else { return }
+        Task {
+            do {
+                let project = try ensureProject()
+                let takeID = UUID()
+                let folder = project.appendingPathComponent("takes/\(takeID.uuidString)", isDirectory: true)
+                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                let destination = folder.appendingPathComponent("screen.mov")
+                try FileManager.default.copyItem(at: source, to: destination)
+                let asset = AVURLAsset(url: destination)
+                let duration = try await asset.load(.duration).seconds
+                let tracks = try await asset.loadTracks(withMediaType: .video)
+                let size = try await tracks.first?.load(.naturalSize) ?? CGSize(width: 1280, height: 720)
+                checkpoint()
+                let take = Take(
+                    id: takeID,
+                    name: source.deletingPathExtension().lastPathComponent,
+                    duration: max(duration, 0.2),
+                    pixelWidth: Int(abs(size.width)),
+                    pixelHeight: Int(abs(size.height)),
+                    screenFile: "takes/\(takeID.uuidString)/screen.mov"
+                )
+                document.appendTake(take)
+                selectedClipID = document.timeline.clips.last?.id
+                statusMessage = "Imported \(take.name). This take has no pointer track."
+                try save()
+            } catch {
+                lastError = error.localizedDescription
+            }
+        }
+    }
+
+    func chooseMusic() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.audio, .mp3, .wav, .aiff]
+        panel.message = "Choose music to sit under the film."
+        guard panel.runModal() == .OK, let source = panel.url else { return }
+        do {
+            let project = try ensureProject()
+            let folder = project.appendingPathComponent("music", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let destination = folder.appendingPathComponent(source.lastPathComponent)
+            if FileManager.default.fileExists(atPath: destination.path) {
+                try FileManager.default.removeItem(at: destination)
+            }
+            try FileManager.default.copyItem(at: source, to: destination)
+            var finish = document.resolvedFinish
+            finish.musicFile = "music/\(source.lastPathComponent)"
+            document.finish = finish
+            statusMessage = "Music added. It loops to the length of the film."
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func exportCaptions() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "\(document.name).srt"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let text = CaptionEditor.srt(cues: document.captions, timeline: document.timeline)
+            try text.write(to: url, atomically: true, encoding: .utf8)
+            statusMessage = "Captions saved."
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func addHighlight() {
+        guard let moment = document.timeline.locate(outputTime: playhead) else { return }
+        checkpoint()
+        document.masks.append(
+            MaskRegion(
+                takeID: moment.clip.takeID,
+                sourceStart: max(0, moment.sourceTime - 0.2),
+                sourceEnd: moment.sourceTime + 1.6,
+                rect: Rect2(x: 0.28, y: 0.28, width: 0.44, height: 0.44),
+                label: "highlight",
+                highlight: true
+            )
+        )
+        statusMessage = "Highlighted the middle of this frame. Adjust the film if the subject sits elsewhere."
+    }
+
+    func copyCurrentFrame() {
+        guard let projectURL,
+              let moment = document.timeline.locate(outputTime: playhead),
+              let take = document.take(id: moment.clip.takeID) else { return }
+        let sampler = MediaSampler()
+        guard let screen = sampler.image(at: moment.sourceTime, url: projectURL.appendingPathComponent(take.screenFile)) else { return }
+        let delay = document.resolvedFinish.cameraDelay
+        let camera = take.cameraFile.flatMap {
+            sampler.image(at: max(0, moment.sourceTime - delay), url: projectURL.appendingPathComponent($0))
+        }
+        let canvas = document.export.canvas(aspect: document.style.aspect)
+        guard let image = FrameComposer.render(
+            screen: screen,
+            camera: camera,
+            document: document,
+            outputTime: playhead,
+            canvas: CGSize(width: canvas.width, height: canvas.height)
+        ) else { return }
+        let bitmap = NSBitmapImageRep(cgImage: image)
+        guard let data = bitmap.representation(using: .png, properties: [:]) else { return }
+        NSPasteboard.general.clearContents()
+        NSPasteboard.general.setData(data, forType: .png)
+        statusMessage = "Current frame copied."
+    }
+
+    func savePreset(named name: String) {
+        let preset = LookPreset(
+            name: name,
+            style: document.style,
+            cursorStyle: document.cursorStyle,
+            finish: document.resolvedFinish,
+            export: document.export
+        )
+        presets.removeAll { $0.name == name }
+        presets.append(preset)
+        persistPresets()
+        statusMessage = "Saved the look “\(name)”."
+    }
+
+    func applyPreset(_ preset: LookPreset) {
+        checkpoint()
+        document.style = preset.style
+        document.cursorStyle = preset.cursorStyle
+        document.finish = preset.finish
+        document.export = preset.export
+        statusMessage = "Applied “\(preset.name)”."
+    }
+
+    func updateCaption(_ id: UUID, text: String) {
+        guard let index = document.captions.firstIndex(where: { $0.id == id }) else { return }
+        document.captions[index].text = text
+    }
+
+    private func lowDiskSpace() -> Bool {
+        let url = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser
+        let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        guard let free = values?.volumeAvailableCapacityForImportantUsage else { return false }
+        return free < 1_000_000_000
+    }
+
+    private func presetURL() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser
+        let folder = base.appendingPathComponent("Pelora", isDirectory: true)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return folder.appendingPathComponent("looks.json")
+    }
+
+    private func loadPresets() {
+        guard let data = try? Data(contentsOf: presetURL()) else { return }
+        presets = (try? JSONDecoder().decode([LookPreset].self, from: data)) ?? []
+    }
+
+    private func persistPresets() {
+        guard let data = try? JSONEncoder().encode(presets) else { return }
+        try? data.write(to: presetURL(), options: .atomic)
+    }
+
+    func refreshWaveform() {
+        guard let projectURL,
+              let clip = selectedClip ?? document.timeline.clips.first,
+              let take = document.take(id: clip.takeID) else {
+            waveform = []
+            return
+        }
+        let file = take.microphoneFile ?? take.systemAudioFile ?? take.screenFile
+        waveform = WaveformSampler.peaks(url: projectURL.appendingPathComponent(file))
+    }
+
+    func shortenPauses() {
+        let pauses = TranscriptCleanup.longPauses(in: document.captions)
+        guard !pauses.isEmpty else {
+            statusMessage = "No long pause stood out between caption lines."
+            return
+        }
+        checkpoint()
+        for pause in pauses.reversed() {
+            document.timeline.cutSource(takeID: pause.takeID, start: pause.start, end: pause.end)
+        }
+        playhead = min(playhead, document.timeline.outputDuration)
+        statusMessage = "Shortened \(pauses.count) pauses."
+    }
+
+    func removeFillerLines() {
+        let ids = TranscriptCleanup.fillerIDs(in: document.captions)
+        guard !ids.isEmpty else {
+            statusMessage = "No filler-only caption line stood out."
+            return
+        }
+        checkpoint()
+        var cues = document.captions
+        CaptionEditor.applyDeletions(cueIDs: ids, cues: &cues, timeline: &document.timeline)
+        document.captions = cues
+        playhead = min(playhead, document.timeline.outputDuration)
+        statusMessage = "Cut \(ids.count) filler lines."
+    }
+
+    func coverFacesOnTake() {
+        guard let projectURL,
+              let clip = selectedClip,
+              let take = document.take(id: clip.takeID) else { return }
+        checkpoint()
+        let sampler = MediaSampler()
+        var samples = PrivacyScanner.faceSamples(
+            url: projectURL.appendingPathComponent(take.screenFile),
+            sampler: sampler,
+            start: clip.sourceStart,
+            end: clip.sourceEnd,
+            label: "face"
+        )
+        if let cameraFile = take.cameraFile {
+            let cameraSamples = PrivacyScanner.faceSamples(
+                url: projectURL.appendingPathComponent(cameraFile),
+                sampler: sampler,
+                start: clip.sourceStart,
+                end: clip.sourceEnd,
+                label: "face-camera"
+            )
+            samples = mergeFaceSamples(samples, cameraSamples)
+        }
+        document.masks.removeAll { $0.takeID == take.id && ($0.label == "face" || $0.label == "face-camera") }
+        let masks = RegionTracker.masks(takeID: take.id, samples: samples)
+        document.masks.append(contentsOf: masks)
+        var finish = document.resolvedFinish
+        if !finish.faceBlurTakes.contains(take.id) {
+            finish.faceBlurTakes.append(take.id)
+        }
+        document.finish = finish
+        statusMessage = masks.isEmpty ? "No face stood out on this take." : "Blurred faces across the take. Review the film before you share it."
+    }
+
+    func setFaceBlur(_ enabled: Bool) {
+        guard let takeID = selectedClip?.takeID else { return }
+        checkpoint()
+        var finish = document.resolvedFinish
+        if enabled {
+            if !finish.faceBlurTakes.contains(takeID) { finish.faceBlurTakes.append(takeID) }
+            document.finish = finish
+            if !document.masks.contains(where: { $0.takeID == takeID && ($0.label == "face" || $0.label == "face-camera") }) {
+                coverFacesOnTake()
+            }
+        } else {
+            finish.faceBlurTakes.removeAll { $0 == takeID }
+            document.finish = finish
+        }
+    }
+
+    func hideSensitiveOnTake() {
+        guard let projectURL,
+              let clip = selectedClip,
+              let take = document.take(id: clip.takeID) else { return }
+        checkpoint()
+        let sampler = MediaSampler()
+        let samples = PrivacyScanner.sensitiveSamples(
+            url: projectURL.appendingPathComponent(take.screenFile),
+            sampler: sampler,
+            start: clip.sourceStart,
+            end: clip.sourceEnd
+        )
+        document.masks.removeAll { $0.takeID == take.id && $0.blur == true && $0.label != "face" && $0.label != "manual" }
+        let masks = RegionTracker.masks(takeID: take.id, samples: samples)
+        document.masks.append(contentsOf: masks)
+        var finish = document.resolvedFinish
+        finish.hideSensitive = true
+        document.finish = finish
+        statusMessage = masks.isEmpty ? "No email, key, or card number stood out on this take." : "Covered \(masks.count) sensitive regions and followed them across the take. Review the film before you share it."
+    }
+
+    func addManualMask() {
+        guard let moment = document.timeline.locate(outputTime: playhead) else { return }
+        checkpoint()
+        document.masks.append(
+            MaskRegion(
+                takeID: moment.clip.takeID,
+                sourceStart: max(0, moment.sourceTime - 0.2),
+                sourceEnd: moment.sourceTime + 2.4,
+                rect: Rect2(x: 0.3, y: 0.3, width: 0.28, height: 0.12),
+                label: "manual",
+                blur: true
+            )
+        )
+        statusMessage = "Added a cover. Move it with the region sliders."
+    }
+
+    func openRecent(_ url: URL) {
+        do {
+            document = try ProjectPackage.read(from: url)
+            projectURL = url
+            selectedClipID = document.timeline.clips.first?.id
+            playhead = min(document.resolvedFinish.playhead, document.timeline.outputDuration)
+            rememberRecent(url)
+            refreshWaveform()
+            statusMessage = "Opened \(document.name)."
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    private func mergeFaceSamples(_ screen: [RegionSample], _ camera: [RegionSample]) -> [RegionSample] {
+        var byTime: [Double: [DetectedRegion]] = [:]
+        for sample in screen + camera {
+            byTime[sample.time, default: []].append(contentsOf: sample.regions)
+        }
+        return byTime.keys.sorted().map { RegionSample(time: $0, regions: byTime[$0] ?? []) }
+    }
+
+    private func rememberRecent(_ url: URL) {
+        recentProjects.removeAll { $0 == url }
+        recentProjects.insert(url, at: 0)
+        if recentProjects.count > 8 { recentProjects = Array(recentProjects.prefix(8)) }
+        UserDefaults.standard.set(recentProjects.map(\.path), forKey: "pelora.recent")
+    }
+
+    private func loadRecents() {
+        let paths = UserDefaults.standard.stringArray(forKey: "pelora.recent") ?? []
+        recentProjects = paths.map { URL(fileURLWithPath: $0) }.filter { FileManager.default.fileExists(atPath: $0.path) }
+    }
+
+    func addAnnotation(kind: AnnotationKind) {
+        guard let moment = document.timeline.locate(outputTime: playhead) else { return }
+        checkpoint()
+        var finish = document.resolvedFinish
+        finish.annotations.append(
+            FilmAnnotation(
+                takeID: moment.clip.takeID,
+                sourceStart: max(0, moment.sourceTime - 0.1),
+                sourceEnd: moment.sourceTime + 2.2,
+                kind: kind,
+                start: Vec2(x: 0.32, y: 0.38),
+                end: Vec2(x: 0.58, y: 0.52),
+                text: kind == .label ? "Look here" : ""
+            )
+        )
+        document.finish = finish
+        statusMessage = kind == .label ? "Label added." : "Arrow added."
+    }
+
+    func extractRawTracks() {
+        guard let projectURL else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.message = "Choose a folder for the raw screen, camera, and audio files."
+        guard panel.runModal() == .OK, let folder = panel.url else { return }
+        do {
+            for take in document.takes {
+                let destination = folder.appendingPathComponent(take.name, isDirectory: true)
+                try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
+                for file in [take.screenFile, take.cameraFile, take.microphoneFile, take.systemAudioFile].compactMap({ $0 }) {
+                    let source = projectURL.appendingPathComponent(file)
+                    guard FileManager.default.fileExists(atPath: source.path) else { continue }
+                    let target = destination.appendingPathComponent(source.lastPathComponent)
+                    if FileManager.default.fileExists(atPath: target.path) {
+                        try FileManager.default.removeItem(at: target)
+                    }
+                    try FileManager.default.copyItem(at: source, to: target)
+                }
+            }
+            statusMessage = "Raw tracks copied."
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func exportPresetFile(_ preset: LookPreset) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "\(preset.name).peloralook"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let data = try JSONEncoder().encode(preset)
+            try data.write(to: url, options: .atomic)
+            statusMessage = "Look saved as a file."
+        } catch {
+            lastError = error.localizedDescription
+        }
+    }
+
+    func importPresetFile() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.message = "Choose a Pelora look file."
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            let preset = try JSONDecoder().decode(LookPreset.self, from: Data(contentsOf: url))
+            presets.removeAll { $0.name == preset.name }
+            presets.append(preset)
+            persistPresets()
+            applyPreset(preset)
+        } catch {
+            lastError = "That file is not a Pelora look."
+        }
+    }
+
+    func applySolidHex() {
+        guard let color = HexColor.parse(solidHex) else {
+            lastError = "Use a six-digit color such as #C46A3A."
+            return
+        }
+        document.style.background.kind = .solid
+        document.style.background.solid = color
+        lastError = nil
+    }
+
+    func applyCaptionHex() {
+        guard let color = HexColor.parse(captionHex) else {
+            lastError = "Use a six-digit caption color such as #F5F0E6."
+            return
+        }
+        var finish = document.resolvedFinish
+        finish.captionColor = color
+        document.finish = finish
+        lastError = nil
+    }
+
+    func applyClickHex() {
+        guard let color = HexColor.parse(clickHex) else {
+            lastError = "Use a six-digit click color such as #C46A3A."
+            return
+        }
+        var finish = document.resolvedFinish
+        finish.clickTint = color
+        document.finish = finish
+        lastError = nil
+    }
+
+    func hideShortcut(_ label: String) {
+        var finish = document.resolvedFinish
+        if !finish.hiddenShortcuts.contains(label) {
+            finish.hiddenShortcuts.append(label)
+            document.finish = finish
+        }
+    }
+
+    func resizeSelectedWindow(width: Double, height: Double) {
+        // Window sizing uses Accessibility. If it is unavailable, the take still records the current size.
+        guard PermissionCenter.accessibilityGranted() else {
+            statusMessage = "Allow Accessibility to resize the window before recording."
+            return
+        }
+        statusMessage = "Window size \(Int(width))×\(Int(height)) will be used if the app allows it."
+        WindowSizer.resizeFrontWindow(width: width, height: height)
+    }
+
+    func handleOpenURL(_ url: URL) {
+        guard url.scheme == "pelora" else { return }
+        switch url.host {
+        case "record":
+            showRecorder = true
+        case "open":
+            openProject()
+        default:
+            break
+        }
+    }
+
+    private func recoverInterruptedTakes() {
+        let movies = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser
+        let root = movies.appendingPathComponent("Pelora", isDirectory: true)
+        guard let films = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
+        for film in films where film.pathExtension == "pelora" {
+            let takes = film.appendingPathComponent("takes", isDirectory: true)
+            guard let folders = try? FileManager.default.contentsOfDirectory(at: takes, includingPropertiesForKeys: nil) else { continue }
+            for folder in folders {
+                let marker = folder.appendingPathComponent("in-progress.json")
+                let movie = folder.appendingPathComponent("screen.mov")
+                guard FileManager.default.fileExists(atPath: marker.path),
+                      FileManager.default.fileExists(atPath: movie.path) else { continue }
+                recoveredTakeMessage = "An interrupted take is in \(film.lastPathComponent). Open that film to keep the picture."
+                statusMessage = recoveredTakeMessage ?? statusMessage
+                return
+            }
+        }
+    }
+
+    func adoptRecoveredTake() {
+        Task { await adoptRecoveredTakeNow() }
+    }
+
+    private func adoptRecoveredTakeNow() async {
+        guard let projectURL else {
+            openProject()
+            return
+        }
+        let takes = projectURL.appendingPathComponent("takes", isDirectory: true)
+        guard let folders = try? FileManager.default.contentsOfDirectory(at: takes, includingPropertiesForKeys: nil) else { return }
+        for folder in folders {
+            let marker = folder.appendingPathComponent("in-progress.json")
+            let movie = folder.appendingPathComponent("screen.mov")
+            guard FileManager.default.fileExists(atPath: marker.path),
+                  FileManager.default.fileExists(atPath: movie.path) else { continue }
+            let asset = AVURLAsset(url: movie)
+            let duration = (try? await asset.load(.duration).seconds) ?? 0.2
+            let track = try? await asset.loadTracks(withMediaType: .video).first
+            let size = (try? await track?.load(.naturalSize)) ?? CGSize(width: 1280, height: 720)
+            var cursor = CursorTrack()
+            if let data = try? Data(contentsOf: folder.appendingPathComponent("cursor.json")),
+               let decoded = try? JSONDecoder().decode(CursorTrack.self, from: data) {
+                cursor = decoded
+            }
+            let takeID = UUID(uuidString: folder.lastPathComponent) ?? UUID()
+            let take = Take(
+                id: takeID,
+                name: "Recovered take",
+                duration: max(duration.isFinite ? duration : 0.2, 0.2),
+                pixelWidth: Int(abs(size.width)),
+                pixelHeight: Int(abs(size.height)),
+                screenFile: "takes/\(folder.lastPathComponent)/screen.mov",
+                cameraFile: FileManager.default.fileExists(atPath: folder.appendingPathComponent("camera.mov").path) ? "takes/\(folder.lastPathComponent)/camera.mov" : nil,
+                microphoneFile: FileManager.default.fileExists(atPath: folder.appendingPathComponent("microphone.m4a").path) ? "takes/\(folder.lastPathComponent)/microphone.m4a" : nil,
+                systemAudioFile: "takes/\(folder.lastPathComponent)/screen.mov",
+                cursor: cursor
+            )
+            if document.take(id: takeID) == nil {
+                document.appendTake(take)
+            }
+            try? FileManager.default.removeItem(at: marker)
+            try? save()
+            statusMessage = "Recovered the interrupted take."
+            return
+        }
+        statusMessage = "No interrupted take was found in this film."
+    }
+
+    private func lastLookURL() -> URL {
+        presetURL().deletingLastPathComponent().appendingPathComponent("last-look.json")
+    }
+
+    private func persistLastLook() {
+        let preset = LookPreset(
+            name: "Last look",
+            style: document.style,
+            cursorStyle: document.cursorStyle,
+            finish: document.resolvedFinish,
+            export: document.export
+        )
+        guard let data = try? JSONEncoder().encode(preset) else { return }
+        try? data.write(to: lastLookURL(), options: .atomic)
+    }
+
+    private func applyLastLookIfEmpty() {
+        guard document.takes.isEmpty,
+              let data = try? Data(contentsOf: lastLookURL()),
+              let preset = try? JSONDecoder().decode(LookPreset.self, from: data) else { return }
+        document.style = preset.style
+        document.cursorStyle = preset.cursorStyle
+        document.finish = preset.finish
+        document.export = preset.export
+    }
 }
+

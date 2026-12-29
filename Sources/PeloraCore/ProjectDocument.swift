@@ -13,6 +13,7 @@ public struct ProjectDocument: Equatable, Sendable, Codable {
     public var captions: [CaptionCue]
     public var layouts: [LayoutSegment]
     public var export: ExportSpec
+    public var finish: FilmFinish?
 
     public init(
         version: Int = 1,
@@ -26,7 +27,8 @@ public struct ProjectDocument: Equatable, Sendable, Codable {
         masks: [MaskRegion] = [],
         captions: [CaptionCue] = [],
         layouts: [LayoutSegment] = [],
-        export: ExportSpec = ExportSpec()
+        export: ExportSpec = ExportSpec(),
+        finish: FilmFinish? = nil
     ) {
         self.version = version
         self.name = name
@@ -40,6 +42,11 @@ public struct ProjectDocument: Equatable, Sendable, Codable {
         self.captions = captions
         self.layouts = layouts
         self.export = export
+        self.finish = finish
+    }
+
+    public var resolvedFinish: FilmFinish {
+        finish ?? .standard
     }
 
     public func take(id: UUID) -> Take? {
@@ -65,6 +72,22 @@ public struct ProjectDocument: Equatable, Sendable, Codable {
             return layout.webcam
         }
         return style.webcam
+    }
+
+    public func cameraStage(atOutputTime time: Double) -> CameraStage {
+        if let layout = layouts.first(where: { time >= $0.outputStart && time <= $0.outputEnd }),
+           let stage = layout.stage {
+            return stage
+        }
+        return resolvedFinish.cameraStage
+    }
+
+    public func splitAxis(atOutputTime time: Double) -> SplitAxis {
+        if let layout = layouts.first(where: { time >= $0.outputStart && time <= $0.outputEnd }),
+           let axis = layout.splitAxis {
+            return axis
+        }
+        return resolvedFinish.splitAxis
     }
 
     public static func encode(_ document: ProjectDocument) throws -> Data {

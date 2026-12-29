@@ -89,7 +89,7 @@ final class TimelineEditingTests: XCTestCase {
 
     func testCaptionExportTimesFollowCutsAndSpeed() {
         let take = UUID()
-        var timeline = Timeline(clips: [
+        let timeline = Timeline(clips: [
             Clip(takeID: take, sourceStart: 0, sourceEnd: 2, speed: 2),
             Clip(takeID: take, sourceStart: 4, sourceEnd: 6, speed: 1)
         ])
@@ -104,7 +104,6 @@ final class TimelineEditingTests: XCTestCase {
         XCTAssertTrue(srt.contains("later"))
         XCTAssertTrue(srt.contains("00:00:00,250 --> 00:00:00,750"))
         XCTAssertTrue(srt.contains("00:00:01,000 --> 00:00:02,000"))
-        _ = timeline
     }
 
     func testOutputSpansKeepAZoomThatExtendsPastTheTrimmedClip() {

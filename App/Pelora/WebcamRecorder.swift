@@ -8,15 +8,28 @@ final class WebcamRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
     private var clock: RecordingClock?
     private(set) var outputURL: URL?
 
-    func start(to url: URL, clock: RecordingClock) throws {
+    static func cameras() -> [AVCaptureDevice] {
+        AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInWideAngleCamera, .external],
+            mediaType: .video,
+            position: .unspecified
+        ).devices
+    }
+
+    func start(to url: URL, clock: RecordingClock, height: Int = 720, deviceID: String? = nil) throws {
         self.clock = clock
         outputURL = url
         session.beginConfiguration()
-        session.sessionPreset = .hd1280x720
+        switch height {
+        case 2160: session.sessionPreset = .hd4K3840x2160
+        case 1080: session.sessionPreset = .hd1920x1080
+        default: session.sessionPreset = .hd1280x720
+        }
         session.inputs.forEach { session.removeInput($0) }
         session.outputs.forEach { session.removeOutput($0) }
 
-        guard let device = AVCaptureDevice.default(for: .video) else {
+        let chosen = deviceID.flatMap { id in Self.cameras().first { $0.uniqueID == id } }
+        guard let device = chosen ?? AVCaptureDevice.default(for: .video) else {
             session.commitConfiguration()
             throw RecorderError.cameraUnavailable
         }
@@ -29,10 +42,12 @@ final class WebcamRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
 
         let output = AVCaptureVideoDataOutput()
         output.alwaysDiscardsLateVideoFrames = true
+        let width = height == 2160 ? 3840 : (height == 1080 ? 1920 : 1280)
+        let resolvedHeight = height == 2160 ? 2160 : (height == 1080 ? 1080 : 720)
         output.videoSettings = [
             kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
-            kCVPixelBufferWidthKey as String: 1280,
-            kCVPixelBufferHeightKey as String: 720
+            kCVPixelBufferWidthKey as String: width,
+            kCVPixelBufferHeightKey as String: resolvedHeight
         ]
         output.setSampleBufferDelegate(self, queue: queue)
         guard session.canAddOutput(output) else {
@@ -42,7 +57,7 @@ final class WebcamRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         session.addOutput(output)
         session.commitConfiguration()
 
-        writer = try MovieWriter(url: url, width: 1280, height: 720, fps: 30, includeAudio: false)
+        writer = try MovieWriter(url: url, width: width, height: resolvedHeight, fps: 30, includeAudio: false)
         session.startRunning()
     }
 
@@ -67,6 +82,7 @@ enum RecorderError: LocalizedError {
     case microphoneUnavailable
     case noDisplay
     case writerFailed
+    case deviceUnavailable
 
     var errorDescription: String? {
         switch self {
@@ -74,6 +90,7 @@ enum RecorderError: LocalizedError {
         case .microphoneUnavailable: return "No microphone is available."
         case .noDisplay: return "Pelora could not find a display to record."
         case .writerFailed: return "The recording could not be written."
+        case .deviceUnavailable: return "No iPhone or iPad is connected."
         }
     }
 }

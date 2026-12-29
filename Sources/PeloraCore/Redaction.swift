@@ -21,6 +21,8 @@ public struct MaskRegion: Equatable, Sendable, Codable, Identifiable {
     /// Normalized capture-space rectangle.
     public var rect: Rect2
     public var label: String
+    public var highlight: Bool?
+    public var blur: Bool?
 
     public init(
         id: UUID = UUID(),
@@ -28,7 +30,9 @@ public struct MaskRegion: Equatable, Sendable, Codable, Identifiable {
         sourceStart: Double,
         sourceEnd: Double,
         rect: Rect2,
-        label: String
+        label: String,
+        highlight: Bool? = nil,
+        blur: Bool? = nil
     ) {
         self.id = id
         self.takeID = takeID
@@ -36,6 +40,8 @@ public struct MaskRegion: Equatable, Sendable, Codable, Identifiable {
         self.sourceEnd = sourceEnd
         self.rect = rect
         self.label = label
+        self.highlight = highlight
+        self.blur = blur
     }
 
     public func contains(sourceTime: Double) -> Bool {
@@ -50,6 +56,9 @@ public enum RedactionScanner {
         matches.append(contentsOf: find(text, pattern: #"(?:\+?\d[\d\s().-]{7,}\d)"#, kind: .phone))
         matches.append(contentsOf: find(text, pattern: #"\b(?:\d[ -]*?){13,19}\b"#, kind: .card))
         matches.append(contentsOf: find(text, pattern: #"\b(?:sk|pk|api|key|token)[-_]?[A-Za-z0-9]{12,}\b"#, kind: .secret))
+        matches.append(contentsOf: find(text, pattern: #"\bAKIA[0-9A-Z]{16}\b"#, kind: .secret))
+        matches.append(contentsOf: find(text, pattern: #"\bghp_[A-Za-z0-9]{20,}\b"#, kind: .secret))
+        matches.append(contentsOf: find(text, pattern: #"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"#, kind: .secret))
         return matches
     }
 

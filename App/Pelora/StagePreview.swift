@@ -61,7 +61,8 @@ struct StagePreview: View {
               let take = model.document.take(id: moment.clip.takeID) else { return nil }
         let screenURL = projectURL.appendingPathComponent(take.screenFile)
         guard let screen = sampler.image(at: moment.sourceTime, url: screenURL) else { return nil }
-        let camera = take.cameraFile.flatMap { sampler.image(at: moment.sourceTime, url: projectURL.appendingPathComponent($0)) }
+        let delay = model.document.resolvedFinish.cameraDelay
+        let camera = take.cameraFile.flatMap { sampler.image(at: max(0, moment.sourceTime - delay), url: projectURL.appendingPathComponent($0)) }
         let canvasSize = model.document.export.canvas(aspect: model.document.style.aspect)
         let scale = min(1280.0 / Double(max(canvasSize.width, 1)), 1280.0 / Double(max(canvasSize.height, 1)), 1)
         let preview = CGSize(
