@@ -69,7 +69,7 @@ struct TimelinePane: View {
         .background(PeloraTheme.card)
     }
 
-    private func lane<Content: View>(title: String, color: Color, @ViewBuilder content: () -> Content) -> some View {
+    private func lane<Content: View>(title: String, color: Color, @ViewBuilder content: @escaping () -> Content) -> some View {
         HStack(alignment: .center, spacing: 8) {
             Text(title)
                 .font(.system(size: 11, weight: .semibold))

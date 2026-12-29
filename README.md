@@ -90,7 +90,14 @@ Core logic can be checked without a Mac:
 swift test
 ```
 
-The macOS app target itself has to be built with Xcode. This repository’s Linux checks cover `PeloraCore` only.
+On a Mac you can also build the app and run the export pipeline harness, which feeds a synthetic take through preview-equivalent rendering and checks MP4, MOV, and GIF output:
+
+```bash
+xcodebuild -project Pelora.xcodeproj -scheme Pelora -configuration Debug -destination 'platform=macOS' build
+Tools/verify-pipeline.sh /tmp/pelora-harness
+```
+
+The macOS app target itself has to be built with Xcode. `swift test` covers `PeloraCore` only.
 
 ## Feature status
 

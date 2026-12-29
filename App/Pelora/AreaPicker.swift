@@ -1,4 +1,5 @@
 import AppKit
+import PeloraCore
 
 @MainActor
 enum AreaPicker {
@@ -33,13 +34,11 @@ private final class AreaPickerController {
         view.onComplete = { [weak self] rect in
             guard let self else { return }
             let displayID = screen.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID ?? CGMainDisplayID()
-            // Convert from AppKit bottom-left points to the display's top-left capture space.
-            let flipped = CGRect(
-                x: rect.origin.x,
-                y: screen.frame.height - rect.origin.y - rect.height,
-                width: rect.width,
-                height: rect.height
+            let mapped = CaptureMapping.captureRectFromAppKit(
+                Rect2(x: rect.origin.x, y: rect.origin.y, width: rect.width, height: rect.height),
+                displayHeight: screen.frame.height
             )
+            let flipped = CGRect(x: mapped.x, y: mapped.y, width: mapped.width, height: mapped.height)
             self.finish((displayID, flipped))
         }
         let window = NSWindow(

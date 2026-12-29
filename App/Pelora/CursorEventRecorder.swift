@@ -50,8 +50,9 @@ final class CursorEventRecorder: @unchecked Sendable {
 
     private func installTap() {
         let types: [CGEventType] = [
-            .mouseMoved, .leftMouseDragged, .rightMouseDragged,
-            .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp, .keyDown
+            .mouseMoved, .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
+            .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
+            .otherMouseDown, .otherMouseUp, .keyDown
         ]
         let mask = types.reduce(CGEventMask(0)) { partial, type in
             partial | (CGEventMask(1) << CGEventMask(type.rawValue))
@@ -60,6 +61,10 @@ final class CursorEventRecorder: @unchecked Sendable {
         let callback: CGEventTapCallBack = { _, type, event, userInfo in
             guard let userInfo else { return Unmanaged.passUnretained(event) }
             let recorder = Unmanaged<CursorEventRecorder>.fromOpaque(userInfo).takeUnretainedValue()
+            if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
+                recorder.reenableTap()
+                return Unmanaged.passUnretained(event)
+            }
             recorder.handle(type: type, event: event)
             return Unmanaged.passUnretained(event)
         }
@@ -82,6 +87,12 @@ final class CursorEventRecorder: @unchecked Sendable {
         CGEvent.tapEnable(tap: tap, enable: true)
     }
 
+    private func reenableTap() {
+        if let tap {
+            CGEvent.tapEnable(tap: tap, enable: true)
+        }
+    }
+
     private func handle(type: CGEventType, event: CGEvent) {
         guard let clock, !clock.isPaused else { return }
         switch type {
@@ -97,6 +108,10 @@ final class CursorEventRecorder: @unchecked Sendable {
         case .rightMouseUp:
             rightDown = false
             recordClick(button: .right, isDown: false, event: event, clock: clock)
+        case .otherMouseDown:
+            recordClick(button: .middle, isDown: true, event: event, clock: clock)
+        case .otherMouseUp:
+            recordClick(button: .middle, isDown: false, event: event, clock: clock)
         case .keyDown:
             recordKey(event: event, clock: clock)
         default:
@@ -109,9 +124,13 @@ final class CursorEventRecorder: @unchecked Sendable {
         guard let clock, !clock.isPaused else { return }
         let location = event?.location ?? CGEvent(source: nil)?.location ?? .zero
         let point = normalized(location)
-        let sample = CursorSample(time: clock.now(), position: point, leftDown: leftDown, rightDown: rightDown)
+        let time = clock.now()
         lock.lock()
-        samples.append(sample)
+        if let last = samples.last, time - last.time < 1.0 / 120.0, last.position.distance(to: point) < 0.0004 {
+            lock.unlock()
+            return
+        }
+        samples.append(CursorSample(time: time, position: point, leftDown: leftDown, rightDown: rightDown))
         lock.unlock()
     }
 
@@ -145,10 +164,11 @@ final class CursorEventRecorder: @unchecked Sendable {
     }
 
     private func normalized(_ location: CGPoint) -> Vec2 {
-        // Quartz event locations use a top-left origin.
-        let x = (location.x - captureOrigin.x) / captureSize.width
-        let y = (location.y - captureOrigin.y) / captureSize.height
-        return Vec2(x: min(max(x, 0), 1), y: min(max(y, 0), 1))
+        CaptureMapping.normalizedPointer(
+            location: Vec2(x: location.x, y: location.y),
+            captureOrigin: Vec2(x: captureOrigin.x, y: captureOrigin.y),
+            captureSize: Size2(width: captureSize.width, height: captureSize.height)
+        )
     }
 
     private func shortcutLabel(flags: CGEventFlags, keyCode: Int64) -> String {

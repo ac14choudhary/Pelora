@@ -57,6 +57,7 @@ struct RecordSheet: View {
                     Task { await start() }
                 }
                 .buttonStyle(PeloraPrimaryButton())
+                .keyboardShortcut(.defaultAction)
             }
         }
         .padding(24)

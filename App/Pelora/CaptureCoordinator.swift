@@ -59,28 +59,41 @@ final class CaptureCoordinator {
         clock.start()
         let screenURL = directory.appendingPathComponent("screen.mov")
         let systemURL = options.systemAudio ? directory.appendingPathComponent("system.m4a") : nil
-        try await screen.start(
-            target: options.target,
-            screenURL: screenURL,
-            systemAudioURL: systemURL,
-            clock: clock,
-            fps: options.fps
-        )
+        do {
+            try await screen.start(
+                target: options.target,
+                screenURL: screenURL,
+                systemAudioURL: systemURL,
+                clock: clock,
+                fps: options.fps
+            )
 
-        let geometry = screen.geometry
-        cursor.start(
-            clock: clock,
-            origin: geometry.origin,
-            size: geometry.size
-        )
+            let geometry = screen.geometry
+            cursor.start(
+                clock: clock,
+                origin: geometry.origin,
+                size: geometry.size
+            )
 
-        if options.camera {
-            try camera.start(to: directory.appendingPathComponent("camera.mov"), clock: clock)
+            if options.camera {
+                try camera.start(to: directory.appendingPathComponent("camera.mov"), clock: clock)
+            }
+            if options.microphone {
+                try microphone.start(to: directory.appendingPathComponent("microphone.m4a"), clock: clock)
+            }
+            isRecording = true
+        } catch {
+            _ = cursor.stop()
+            await screen.stop()
+            if options.camera {
+                await camera.stop()
+            }
+            if options.microphone {
+                await microphone.stop()
+            }
+            isRecording = false
+            throw error
         }
-        if options.microphone {
-            try microphone.start(to: directory.appendingPathComponent("microphone.m4a"), clock: clock)
-        }
-        isRecording = true
     }
 
     func pause() {

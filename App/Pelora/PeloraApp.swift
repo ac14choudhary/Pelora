@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 @main
@@ -7,10 +8,15 @@ struct PeloraApp: App {
     var body: some Scene {
         WindowGroup("Pelora") {
             RootView(model: model)
-                .frame(minWidth: 1180, minHeight: 760)
-                .onAppear { model.bootstrap() }
+                .frame(minWidth: 980, minHeight: 640)
+                .onAppear {
+                    model.bootstrap()
+                    DispatchQueue.main.async {
+                        fitWindowToVisibleScreen()
+                    }
+                }
         }
-        .defaultSize(width: 1320, height: 860)
+        .defaultSize(width: 1180, height: 740)
         .commands {
             CommandGroup(replacing: .newItem) {
                 Button("Open Film…") { model.openProject() }
@@ -38,4 +44,17 @@ struct PeloraApp: App {
                 .disabled(model.document.takes.isEmpty)
         }
     }
+}
+
+@MainActor
+private func fitWindowToVisibleScreen() {
+    guard let window = NSApp.windows.first(where: { $0.isVisible && $0.title == "Pelora" }) ?? NSApp.windows.first,
+          let screen = window.screen ?? NSScreen.main else { return }
+    let visible = screen.visibleFrame.insetBy(dx: 12, dy: 12)
+    var frame = window.frame
+    frame.size.width = min(max(frame.size.width, 980), visible.width)
+    frame.size.height = min(max(frame.size.height, 640), visible.height)
+    frame.origin.x = visible.midX - frame.width / 2
+    frame.origin.y = visible.midY - frame.height / 2
+    window.setFrame(frame, display: true)
 }

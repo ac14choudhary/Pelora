@@ -67,9 +67,10 @@ enum FrameComposer {
         context.saveGState()
         context.addPath(CGPath(roundedRect: content, cornerWidth: radius, cornerHeight: radius, transform: nil))
         context.clip()
+        // CGImage cropping uses a top-left origin, matching capture-space zoom rects.
         let source = CGRect(
             x: visible.x * CGFloat(screen.width),
-            y: (1 - visible.y - visible.height) * CGFloat(screen.height),
+            y: visible.y * CGFloat(screen.height),
             width: visible.width * CGFloat(screen.width),
             height: visible.height * CGFloat(screen.height)
         )

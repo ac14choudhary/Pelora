@@ -112,7 +112,17 @@ final class MovieWriter: @unchecked Sendable {
 
     /// Holds the last picture through the end of the take when the screen was still.
     func finish(at seconds: Double) async {
+        let shouldFinish = seal(at: seconds)
+        videoInput?.markAsFinished()
+        audioInput?.markAsFinished()
+        if shouldFinish {
+            await AssetWriterSupport.finish(writer)
+        }
+    }
+
+    private func seal(at seconds: Double) -> Bool {
         lock.lock()
+        defer { lock.unlock() }
         if let adaptor, let videoInput, let lastVideoBuffer, videoInput.isReadyForMoreMediaData {
             let end = CMTime(seconds: max(seconds, lastVideoTime.seconds), preferredTimescale: 600)
             if CMTimeCompare(end, lastVideoTime) > 0 {
@@ -121,14 +131,7 @@ final class MovieWriter: @unchecked Sendable {
                 lastVideoTime = end
             }
         }
-        let shouldFinish = started
-        lock.unlock()
-
-        videoInput?.markAsFinished()
-        audioInput?.markAsFinished()
-        if shouldFinish {
-            await AssetWriterSupport.finish(writer)
-        }
+        return started
     }
 
     var duration: Double {

@@ -60,7 +60,7 @@ final class AppModel {
             displays = try await capture.availableDisplays()
             windows = try await capture.availableWindows()
         } catch {
-            lastError = error.localizedDescription
+            lastError = "Pelora needs Screen Recording permission to list displays and windows."
         }
     }
 
@@ -81,6 +81,7 @@ final class AppModel {
         lastError = nil
         if !PermissionCenter.screenRecordingGranted() {
             PermissionCenter.requestScreenRecording()
+            showRecorder = false
             statusMessage = "Allow Screen Recording, then start the take again."
             return
         }

@@ -16,7 +16,7 @@ struct RootView: View {
                     StagePreview(model: model)
                     Divider().overlay(PeloraTheme.line)
                     TimelinePane(model: model)
-                        .frame(height: 216)
+                        .frame(height: 228)
                 }
                 Divider().overlay(PeloraTheme.line)
                 InspectorPane(model: model)
@@ -54,12 +54,16 @@ struct RootView: View {
                 .buttonStyle(PeloraPrimaryButton())
             } else {
                 Button("Open") { model.openProject() }
+                    .accessibilityLabel("Open")
                 Button("Save") { try? model.save() }
                     .disabled(model.document.takes.isEmpty)
+                    .accessibilityLabel("Save")
                 Button("New Take") { model.showRecorder = true }
                     .buttonStyle(PeloraPrimaryButton())
+                    .accessibilityLabel("New Take")
                 Button("Export") { model.showExporter = true }
                     .disabled(model.document.takes.isEmpty)
+                    .accessibilityLabel("Export")
             }
         }
         .padding(.horizontal, 24)

@@ -5,6 +5,78 @@ import ImageIO
 import PeloraCore
 import UniformTypeIdentifiers
 
+private final class ExportFramePump: @unchecked Sendable {
+    private let document: ProjectDocument
+    private let projectDirectory: URL
+    private let canvas: CGSize
+    private let fps: Int
+    private let frameCount: Int
+    private let input: AVAssetWriterInput
+    private let adaptor: AVAssetWriterInputPixelBufferAdaptor
+    private let progress: @Sendable (Double) -> Void
+    private let sampler = MediaSampler()
+    private var index = 0
+    private var lastBuffer: CVPixelBuffer?
+    private var finished = false
+
+    init(
+        document: ProjectDocument,
+        projectDirectory: URL,
+        canvas: CGSize,
+        fps: Int,
+        frameCount: Int,
+        input: AVAssetWriterInput,
+        adaptor: AVAssetWriterInputPixelBufferAdaptor,
+        progress: @escaping @Sendable (Double) -> Void
+    ) {
+        self.document = document
+        self.projectDirectory = projectDirectory
+        self.canvas = canvas
+        self.fps = fps
+        self.frameCount = frameCount
+        self.input = input
+        self.adaptor = adaptor
+        self.progress = progress
+    }
+
+    func push(continuation: CheckedContinuation<Void, Error>) {
+        guard !finished else { return }
+        while input.isReadyForMoreMediaData {
+            if index >= frameCount {
+                finished = true
+                input.markAsFinished()
+                if lastBuffer == nil {
+                    continuation.resume(throwing: RecorderError.writerFailed)
+                } else {
+                    continuation.resume()
+                }
+                return
+            }
+            let time = Double(index) / Double(fps)
+            let buffer: CVPixelBuffer?
+            if let image = ExportService.renderFrame(
+                document: document,
+                projectDirectory: projectDirectory,
+                time: time,
+                canvas: canvas,
+                sampler: sampler
+            ) {
+                buffer = ExportService.pixelBuffer(from: image, width: Int(canvas.width), height: Int(canvas.height))
+            } else {
+                buffer = lastBuffer
+            }
+            if let buffer {
+                lastBuffer = buffer
+                let pts = CMTime(value: CMTimeValue(index), timescale: CMTimeScale(fps))
+                adaptor.append(buffer, withPresentationTime: pts)
+            }
+            index += 1
+            let value = Double(index) / Double(frameCount)
+            progress(value)
+        }
+    }
+}
+
 private final class ExportSessionBox: @unchecked Sendable {
     let session: AVAssetExportSession
     init(_ session: AVAssetExportSession) { self.session = session }
@@ -93,29 +165,33 @@ enum ExportService {
         )
         writer.startWriting()
         writer.startSession(atSourceTime: .zero)
-
-        let sampler = MediaSampler()
-        for index in 0..<frameCount {
-            while !input.isReadyForMoreMediaData {
-                try await Task.sleep(nanoseconds: 2_000_000)
-            }
-            let time = Double(index) / Double(fps)
-            guard let image = renderFrame(document: document, projectDirectory: projectDirectory, time: time, canvas: canvas, sampler: sampler),
-                  let buffer = pixelBuffer(from: image, width: Int(canvas.width), height: Int(canvas.height)) else {
-                continue
-            }
-            let pts = CMTime(value: CMTimeValue(index), timescale: CMTimeScale(fps))
-            adaptor.append(buffer, withPresentationTime: pts)
-            progress(Double(index + 1) / Double(frameCount))
+        guard writer.status == .writing else {
+            throw writer.error ?? RecorderError.writerFailed
         }
-        input.markAsFinished()
+
+        let pump = ExportFramePump(
+            document: document,
+            projectDirectory: projectDirectory,
+            canvas: canvas,
+            fps: fps,
+            frameCount: frameCount,
+            input: input,
+            adaptor: adaptor,
+            progress: progress
+        )
+        let queue = DispatchQueue(label: "pelora.export.frames")
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            input.requestMediaDataWhenReady(on: queue) {
+                pump.push(continuation: continuation)
+            }
+        }
         await AssetWriterSupport.finish(writer)
         if writer.status != .completed {
             throw writer.error ?? RecorderError.writerFailed
         }
     }
 
-    private static func renderFrame(
+    fileprivate static func renderFrame(
         document: ProjectDocument,
         projectDirectory: URL,
         time: Double,
@@ -259,31 +335,38 @@ enum ExportService {
     ) async throws {
         let fps = min(max(document.export.fps, 8), 15)
         let duration = max(document.timeline.outputDuration, 0.2)
-        let frameCount = max(Int(duration * Double(fps)), 1)
+        // GIF delays are stored in hundredths of a second.
+        let delay = max(0.02, (100.0 / Double(fps)).rounded() / 100.0)
+        let frameCount = max(Int((duration / delay).rounded()), 1)
         try? FileManager.default.removeItem(at: destination)
         guard let destinationRef = CGImageDestinationCreateWithURL(destination as CFURL, UTType.gif.identifier as CFString, frameCount, nil) else {
             throw RecorderError.writerFailed
         }
         let gifProperties = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary
         CGImageDestinationSetProperties(destinationRef, gifProperties)
-        let frameProperties = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 1.0 / Double(fps)]] as CFDictionary
+        let frameProperties = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: delay]] as CFDictionary
         let sampler = MediaSampler()
-        let maxEdge = min(canvas.width, 960)
-        let scale = maxEdge / max(canvas.width, 1)
+        let maxEdge = min(max(canvas.width, canvas.height), 960)
+        let scale = maxEdge / max(max(canvas.width, canvas.height), 1)
         let gifSize = CGSize(width: (canvas.width * scale).rounded(), height: (canvas.height * scale).rounded())
+        var lastImage: CGImage?
+        var wrote = 0
         for index in 0..<frameCount {
-            let time = Double(index) / Double(fps)
-            if let image = renderFrame(document: document, projectDirectory: projectDirectory, time: time, canvas: gifSize, sampler: sampler) {
+            let time = min(Double(index) * delay, max(duration - delay, 0))
+            let image = renderFrame(document: document, projectDirectory: projectDirectory, time: time, canvas: gifSize, sampler: sampler) ?? lastImage
+            if let image {
+                lastImage = image
                 CGImageDestinationAddImage(destinationRef, image, frameProperties)
+                wrote += 1
             }
             progress(Double(index + 1) / Double(frameCount))
         }
-        if !CGImageDestinationFinalize(destinationRef) {
+        if wrote == 0 || !CGImageDestinationFinalize(destinationRef) {
             throw RecorderError.writerFailed
         }
     }
 
-    private static func pixelBuffer(from image: CGImage, width: Int, height: Int) -> CVPixelBuffer? {
+    fileprivate static func pixelBuffer(from image: CGImage, width: Int, height: Int) -> CVPixelBuffer? {
         var buffer: CVPixelBuffer?
         let status = CVPixelBufferCreate(
             kCFAllocatorDefault,

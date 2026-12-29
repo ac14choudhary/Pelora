@@ -1,0 +1,30 @@
+#!/bin/zsh
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+OUT="${1:-/tmp/pelora-harness}"
+BUILD="$ROOT/.build/harness"
+mkdir -p "$BUILD" "$OUT"
+
+swiftc -emit-module -emit-library -module-name PeloraCore -parse-as-library \
+  -target arm64-apple-macos14.0 \
+  "$ROOT"/Sources/PeloraCore/*.swift \
+  -o "$BUILD/libPeloraCore.dylib" \
+  -emit-module-path "$BUILD/PeloraCore.swiftmodule"
+
+APP_SOURCES=()
+for file in "$ROOT"/App/Pelora/*.swift; do
+  if [[ "$(basename "$file")" != "PeloraApp.swift" ]]; then
+    APP_SOURCES+=("$file")
+  fi
+done
+
+swiftc -parse-as-library -target arm64-apple-macos14.0 \
+  -I "$BUILD" -L "$BUILD" -lPeloraCore \
+  "${APP_SOURCES[@]}" \
+  "$ROOT/Tools/PeloraHarness/main.swift" \
+  -framework AppKit -framework AVFoundation -framework CoreImage -framework CoreMedia \
+  -framework CoreVideo -framework ScreenCaptureKit -framework SwiftUI -framework Vision \
+  -framework Speech -framework ApplicationServices -framework Carbon -framework UniformTypeIdentifiers \
+  -o "$BUILD/PeloraHarness"
+
+DYLD_LIBRARY_PATH="$BUILD" "$BUILD/PeloraHarness" "$OUT"

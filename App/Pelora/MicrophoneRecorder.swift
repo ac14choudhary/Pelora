@@ -60,18 +60,24 @@ final class MicrophoneRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDe
 
     func stop() async {
         session.stopRunning()
-        lock.lock()
-        let writer = self.writer
-        let input = self.input
-        let started = self.started
-        lock.unlock()
-        input?.markAsFinished()
-        if started, let writer {
+        let snapshot = takeSnapshot()
+        snapshot.input?.markAsFinished()
+        if snapshot.started, let writer = snapshot.writer {
             await AssetWriterSupport.finish(writer)
         }
+        clearWriter()
+    }
+
+    private func takeSnapshot() -> (writer: AVAssetWriter?, input: AVAssetWriterInput?, started: Bool) {
         lock.lock()
-        self.writer = nil
-        self.input = nil
+        defer { lock.unlock() }
+        return (writer, input, started)
+    }
+
+    private func clearWriter() {
+        lock.lock()
+        writer = nil
+        input = nil
         lock.unlock()
     }
 
