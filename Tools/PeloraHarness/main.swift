@@ -805,8 +805,57 @@ struct PeloraHarness {
     }
 
     @MainActor
-    static func editorChecks(document: ProjectDocument, project: URL, root: URL) -> [[String: Any]] {
+    static func timelineControls(document: ProjectDocument) -> [[String: Any]] {
+        let editor = AppModel(persistsPreferences: false)
+        editor.document = document
         var results: [[String: Any]] = []
+        func check(_ name: String, _ pass: Bool) {
+            results.append(["feature": name, "ok": pass])
+        }
+        let first = document.timeline.clips[0].id
+        editor.selectClip(first)
+        check("Single clip has no move or split at zero", !editor.canMoveClip(by: -1) && !editor.canMoveClip(by: 1) && !editor.canSplit)
+        editor.moveSelectedClip(by: 1)
+        editor.splitAtPlayhead()
+        check("Unavailable operations do not consume undo", !editor.canUndo)
+        editor.seek(to: 0.5)
+        editor.splitAtPlayhead()
+        let second = editor.selectedClipID!
+        check("Split selects right clip at boundary", editor.selectedClipIndex == 1 && editor.canMoveClip(by: -1) && !editor.canMoveClip(by: 1))
+        editor.seek(to: 1)
+        editor.moveSelectedClip(by: -1)
+        check("Reorder keeps the source moment", editor.selectedClipIndex == 0 && editor.playhead == 0.5 &&
+              editor.document.timeline.locate(outputTime: editor.playhead)?.sourceTime == 1)
+        editor.undo()
+        check("Undo restores selected split and playhead", editor.selectedClipID == second && editor.selectedClipIndex == 1 && editor.playhead == 1)
+        editor.redo()
+        check("Redo restores moved clip and playhead", editor.selectedClipIndex == 0 && editor.playhead == 0.5)
+        editor.setSelectedSpeed(2)
+        check("Speed edit stays on source frame", editor.playhead == 0.25)
+        editor.trimSelected(sourceEnd: 1.75)
+        check("Trim preview stays inside selected clip", editor.document.timeline.locate(outputTime: editor.playhead)?.clip.id == second)
+        editor.selectClip(first)
+        editor.addManualZoom()
+        let zoom = editor.selectedZoomID!
+        let automatic = editor.document.zooms.first { $0.generated }!
+        check("New manual zoom opens on a visible frame", editor.inspector == .zoom && editor.playhead > 0.625 && editor.playhead < 1.125)
+        editor.setZoomFocus(.followCursor, id: zoom)
+        editor.setAutomaticFocus(.pinned)
+        check("Camera mode applies only to automatic segments", editor.document.zooms.first { $0.id == zoom }?.focus == .followCursor &&
+              editor.document.zooms.first { $0.id == automatic.id }?.focus == .pinned)
+        editor.deleteSelectedClip()
+        check("Deleting selects a surviving clip", editor.selectedClipID == second && editor.selectedZoomID == nil)
+        editor.deleteSelectedClip()
+        check("Empty timeline disables editing", editor.selectedClipID == nil && !editor.canSplit && !editor.canAddZoom && editor.playhead == 0)
+        editor.undo()
+        check("Undo restores removed final clip", editor.selectedClipID == second && editor.document.timeline.clips.count == 1)
+        return results
+    }
+
+
+    @MainActor
+    static func editorChecks(document: ProjectDocument, project: URL, root: URL) -> [[String: Any]] {
+        var results = timelineControls(document: document)
         let model = AppModel(persistsPreferences: false)
         model.document = document
         model.projectURL = project

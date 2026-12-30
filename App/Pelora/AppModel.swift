@@ -97,8 +97,34 @@ final class AppModel {
     var showShortcutList = false
 
     let capture = CaptureCoordinator()
-    private var undoStack: [ProjectDocument] = []
-    private var redoStack: [ProjectDocument] = []
+    private struct EditState {
+        let document: ProjectDocument
+        let playhead: Double
+        let clip: UUID?
+        let zoom: UUID?
+        let layout: UUID?
+        let inspector: InspectorTab
+    }
+
+    private var editState: EditState {
+        EditState(document: document, playhead: playhead, clip: selectedClipID,
+                  zoom: selectedZoomID, layout: selectedLayoutID, inspector: inspector)
+    }
+
+    private func restore(_ state: EditState) {
+        stopPlayback()
+        document = state.document
+        playhead = min(state.playhead, document.timeline.outputDuration)
+        selectedClipID = state.clip ?? document.timeline.locate(outputTime: playhead)?.clip.id
+        selectedZoomID = state.zoom
+        selectedLayoutID = state.layout
+        inspector = state.inspector
+    }
+
+    private var undoStack: [EditState] = []
+    private var redoStack: [EditState] = []
+    var canUndo: Bool { !busy && !undoStack.isEmpty }
+    var canRedo: Bool { !busy && !redoStack.isEmpty }
     let hotkeys = HotkeyCenter()
     private var recordTimer: Timer?
     @ObservationIgnored private var displayLink: CADisplayLink?
@@ -139,7 +165,7 @@ final class AppModel {
     }
 
     func checkpoint() {
-        undoStack.append(document)
+        undoStack.append(editState)
         if undoStack.count > 40 { undoStack.removeFirst() }
         redoStack.removeAll()
     }
@@ -147,17 +173,19 @@ final class AppModel {
     func undo() {
         guard !busy else { return }
         guard let previous = undoStack.popLast() else { return }
-        redoStack.append(document)
-        document = previous
-        playhead = min(playhead, document.timeline.outputDuration)
+        redoStack.append(editState)
+        restore(previous)
+        lastError = nil
+        statusMessage = "Edit undone."
     }
 
     func redo() {
         guard !busy else { return }
         guard let next = redoStack.popLast() else { return }
-        undoStack.append(document)
-        document = next
-        playhead = min(playhead, document.timeline.outputDuration)
+        undoStack.append(editState)
+        restore(next)
+        lastError = nil
+        statusMessage = "Edit redone."
     }
 
     func flagMoment() {
@@ -302,6 +330,8 @@ final class AppModel {
             document.appendTake(finished.take)
             inspector = .frame
             selectedClipID = document.timeline.clips.last?.id
+            selectedZoomID = nil
+            selectedLayoutID = nil
             playhead = max(0, document.timeline.outputDuration - finished.take.duration)
             isRecording = false
             isPaused = false
@@ -395,8 +425,9 @@ final class AppModel {
             showRecorder = false
             lastError = nil
             projectURL = url
-            selectedClipID = document.timeline.clips.first?.id
-            playhead = min(document.resolvedFinish.playhead, document.timeline.outputDuration)
+            selectedZoomID = nil
+            selectedLayoutID = nil
+            seek(to: document.resolvedFinish.playhead)
             statusMessage = "Opened \(document.name)."
             rememberRecent(url)
             refreshWaveform()
@@ -405,37 +436,133 @@ final class AppModel {
         }
     }
 
+    var selectedClipIndex: Int? {
+        document.timeline.clips.firstIndex { $0.id == selectedClipID }
+    }
+
+    var canSplit: Bool {
+        guard !busy, let moment = document.timeline.locate(outputTime: playhead) else { return false }
+        return moment.sourceTime > moment.clip.sourceStart + 0.04 && moment.sourceTime < moment.clip.sourceEnd - 0.04
+    }
+
+    var canAddZoom: Bool {
+        guard !busy, let moment = document.timeline.locate(outputTime: playhead) else { return false }
+        return moment.clip.sourceEnd - moment.sourceTime > 0.1
+    }
+
+    func canMoveClip(by offset: Int) -> Bool {
+        guard !busy, let index = selectedClipIndex else { return false }
+        return offset != 0 && document.timeline.clips.indices.contains(index + offset)
+    }
+
+    func seek(to time: Double) {
+        stopPlayback()
+        playhead = max(0, min(time, document.timeline.outputDuration))
+        followPlayhead()
+    }
+
+    private func followPlayhead() {
+        let clip = document.timeline.locate(outputTime: playhead)?.clip
+        guard selectedClipID != clip?.id else { return }
+        selectedClipID = clip?.id
+        if let zoom = document.zooms.first(where: { $0.id == selectedZoomID }),
+           zoom.takeID != clip?.takeID || zoom.sourceEnd <= (clip?.sourceStart ?? 0) || zoom.sourceStart >= (clip?.sourceEnd ?? 0) {
+            selectedZoomID = nil
+        }
+    }
+
+    func selectClip(_ id: UUID) {
+        guard let index = document.timeline.clips.firstIndex(where: { $0.id == id }) else { return }
+        seek(to: document.timeline.outputStart(ofClipAt: index))
+        selectedZoomID = nil
+        selectedLayoutID = nil
+        inspector = .clip
+    }
+
+    func selectZoom(_ id: UUID, in span: OutputSpan) {
+        seek(to: span.start + span.duration / 2)
+        selectedZoomID = id
+        inspector = .zoom
+    }
+
+    func previewZoom(_ id: UUID) {
+        guard let zoom = document.zooms.first(where: { $0.id == id }) else { return }
+        let spans = document.timeline.outputSpans(takeID: zoom.takeID, sourceStart: zoom.sourceStart, sourceEnd: zoom.sourceEnd)
+        if let span = spans.first(where: { $0.start <= playhead && playhead < $0.end }) ?? spans.first {
+            selectZoom(id, in: span)
+        }
+    }
+
+    func setZoomFocus(_ focus: ZoomFocus, id: UUID) {
+        guard let i = document.zooms.firstIndex(where: { $0.id == id }),
+              document.zooms[i].focus != focus else { return }
+        checkpoint()
+        document.zooms[i].focus = focus
+        document.zooms[i].generated = false
+        previewZoom(id)
+    }
+
+    func setAutomaticFocus(_ focus: ZoomFocus) {
+        guard document.zoomSettings.focus != focus else { return }
+        checkpoint()
+        document.zoomSettings.focus = focus
+        for i in document.zooms.indices where document.zooms[i].generated {
+            document.zooms[i].focus = focus
+        }
+    }
+
     func splitAtPlayhead() {
-        guard !busy else { return }
+        guard canSplit else {
+            statusMessage = "Move the playhead inside a clip to split it."
+            return
+        }
+        stopPlayback()
         checkpoint()
         if let id = document.timeline.split(atOutputTime: playhead) {
-            selectedClipID = id
+            selectClip(id)
+            statusMessage = "Split into two clips. Drag the handles to trim either part."
         }
     }
 
     func deleteSelectedClip() {
-        guard let selectedClipID else { return }
+        guard !busy, let index = selectedClipIndex, let selectedClipID else { return }
+        stopPlayback()
         checkpoint()
         document.timeline.delete(clipID: selectedClipID)
-        self.selectedClipID = document.timeline.clips.first?.id
-        playhead = min(playhead, document.timeline.outputDuration)
+        let clips = document.timeline.clips
+        if clips.isEmpty {
+            seek(to: 0)
+            selectedZoomID = nil
+            selectedLayoutID = nil
+            inspector = .frame
+        } else {
+            selectClip(clips[min(index, clips.count - 1)].id)
+        }
+        lastError = nil
+        statusMessage = "Clip removed. Press ⌘Z to restore it."
     }
 
     func trimSelected(sourceStart: Double? = nil, sourceEnd: Double? = nil) {
-        guard let clip = selectedClip, let take = document.take(id: clip.takeID) else { return }
-        document.timeline.trim(
-            clipID: clip.id,
-            sourceStart: sourceStart,
-            sourceEnd: sourceEnd,
-            takeDuration: take.duration
-        )
-        playhead = min(playhead, document.timeline.outputDuration)
+        guard let clip = selectedClip, let take = document.take(id: clip.takeID),
+              let index = selectedClipIndex else { return }
+        stopPlayback()
+        document.timeline.trim(clipID: clip.id, sourceStart: sourceStart, sourceEnd: sourceEnd, takeDuration: take.duration)
+        let updated = document.timeline.clips[index]
+        // Show the frame just inside the edge being trimmed, never the adjacent take.
+        let start = document.timeline.outputStart(ofClipAt: index)
+        playhead = sourceStart != nil ? start : start + max(0, updated.outputDuration - 1.0 / 60)
     }
 
     func moveSelectedClip(by offset: Int) {
-        guard let selectedClipID,
-              let index = document.timeline.clips.firstIndex(where: { $0.id == selectedClipID }) else { return }
+        guard canMoveClip(by: offset), let selectedClipID, let index = selectedClipIndex else { return }
+        stopPlayback()
+        let moment = document.timeline.locate(outputTime: playhead)
+        let local = moment?.clip.id == selectedClipID ? moment?.localOutputTime ?? 0 : 0
+        checkpoint()
         document.timeline.move(clipID: selectedClipID, to: index + offset)
+        let duration = document.timeline.clips[index + offset].outputDuration
+        playhead = document.timeline.outputStart(ofClipAt: index + offset) + min(local, max(duration - 0.0001, 0))
+        statusMessage = "Moved clip to position \(index + offset + 1) of \(document.timeline.clips.count)."
     }
 
     func togglePlayback() {
@@ -475,6 +602,7 @@ final class AppModel {
         let end = document.timeline.outputDuration
         playhead = min(end, playhead + (now - lastPlaybackTick))
         lastPlaybackTick = now
+        followPlayhead()
         if playhead >= end { stopPlayback() }
     }
 
@@ -514,15 +642,21 @@ final class AppModel {
     }
 
     func setSelectedSpeed(_ speed: Double) {
-        guard let selectedClipID else { return }
-        document.timeline.setSpeed(clipID: selectedClipID, speed: speed)
-        playhead = min(playhead, document.timeline.outputDuration)
+        guard let index = selectedClipIndex, let clip = selectedClip else { return }
+        stopPlayback()
+        let start = document.timeline.outputStart(ofClipAt: index)
+        let elapsed = max(0, min(playhead - start, clip.outputDuration))
+        document.timeline.setSpeed(clipID: clip.id, speed: speed)
+        let updated = document.timeline.clips[index]
+        playhead = start + min(max(0, updated.outputDuration - 0.0001), elapsed * clip.speed / updated.speed)
     }
 
     func addManualZoom() {
-        guard !busy else { return }
-        guard let moment = document.timeline.locate(outputTime: playhead) else { return }
-        guard moment.clip.sourceEnd - moment.sourceTime > 0.1 else { return }
+        guard canAddZoom, let moment = document.timeline.locate(outputTime: playhead) else {
+            statusMessage = "Move the playhead earlier in the clip to add a zoom."
+            return
+        }
+        stopPlayback()
         checkpoint()
         let zoom = ZoomSegment(
             takeID: moment.clip.takeID,
@@ -534,8 +668,8 @@ final class AppModel {
             generated: false
         )
         document.zooms.append(zoom)
-        selectedZoomID = zoom.id
-        inspector = .zoom
+        previewZoom(zoom.id)
+        statusMessage = "Previewing the middle of the zoom. Adjust its focus in Zoom."
     }
 
     func deleteCaptionAndCut(_ cue: CaptionCue) {
@@ -543,6 +677,7 @@ final class AppModel {
         var cues = document.captions
         CaptionEditor.applyDeletions(cueIDs: [cue.id], cues: &cues, timeline: &document.timeline)
         document.captions = cues
+        seek(to: playhead)
     }
 
     func generateCaptions() async {
@@ -631,7 +766,7 @@ final class AppModel {
             }
         }
         statusMessage = "Typing stretches now play at 2.5×."
-        playhead = min(playhead, document.timeline.outputDuration)
+        seek(to: playhead)
     }
 
     func importVideo() {
@@ -666,7 +801,9 @@ final class AppModel {
                 inspector = .frame
                 showRecorder = false
                 lastError = nil
-                selectedClipID = document.timeline.clips.last?.id
+                selectedZoomID = nil
+                selectedLayoutID = nil
+                seek(to: document.timeline.outputStart(ofClipAt: document.timeline.clips.count - 1))
                 statusMessage = "Imported \(take.name). This take has no pointer track."
                 try save()
             } catch {
@@ -827,7 +964,7 @@ final class AppModel {
         for pause in pauses.reversed() {
             document.timeline.cutSource(takeID: pause.takeID, start: pause.start, end: pause.end)
         }
-        playhead = min(playhead, document.timeline.outputDuration)
+        seek(to: playhead)
         statusMessage = "Shortened \(pauses.count) pauses."
     }
 
@@ -841,7 +978,7 @@ final class AppModel {
         var cues = document.captions
         CaptionEditor.applyDeletions(cueIDs: ids, cues: &cues, timeline: &document.timeline)
         document.captions = cues
-        playhead = min(playhead, document.timeline.outputDuration)
+        seek(to: playhead)
         statusMessage = "Cut \(ids.count) filler lines."
     }
 
@@ -943,8 +1080,9 @@ final class AppModel {
             showRecorder = false
             lastError = nil
             projectURL = url
-            selectedClipID = document.timeline.clips.first?.id
-            playhead = min(document.resolvedFinish.playhead, document.timeline.outputDuration)
+            selectedZoomID = nil
+            selectedLayoutID = nil
+            seek(to: document.resolvedFinish.playhead)
             rememberRecent(url)
             refreshWaveform()
             statusMessage = "Opened \(document.name)."

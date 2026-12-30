@@ -2,22 +2,9 @@ import SwiftUI
 
 struct KitTooltipModifier: ViewModifier {
     var text: String
-    @State private var hovering = false
-
     func body(content: Content) -> some View {
-        content
-            .onHover { hovering = $0 }
-            .popover(isPresented: $hovering, arrowEdge: .bottom) {
-                Text(text)
-                    .font(.system(size: 12))
-                    .foregroundStyle(KitTokens.primaryForeground)
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 6)
-                    .background(KitTokens.primary)
-                    .presentationBackground(KitTokens.primary)
-            }
-            .help(text)
-            .accessibilityHint(text)
+        // Native help never takes key focus or intercepts the next button click.
+        content.help(text).accessibilityHint(text)
     }
 }
 

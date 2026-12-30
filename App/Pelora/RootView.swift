@@ -63,10 +63,14 @@ struct RootView: View {
                 .frame(maxWidth: 200)
             Spacer(minLength: 8)
             Group {
-                Button("Import") { model.importVideo() }
-                    .buttonStyle(PeloraButtonStyle(kind: .quiet))
-                    .kitTooltip("Import a video")
-                    .accessibilityLabel("Import")
+                Button { model.undo() } label: { Image(systemName: "arrow.uturn.backward") }
+                    .buttonStyle(PeloraButtonStyle(kind: .quiet, size: .sm))
+                    .disabled(!model.canUndo)
+                    .accessibilityLabel("Undo").kitTooltip("Undo the last edit. ⌘Z")
+                Button { model.redo() } label: { Image(systemName: "arrow.uturn.forward") }
+                    .buttonStyle(PeloraButtonStyle(kind: .quiet, size: .sm))
+                    .disabled(!model.canRedo)
+                    .accessibilityLabel("Redo").kitTooltip("Redo the last undone edit. ⇧⌘Z")
                 Button("Commands") { model.showCommandMenu = true }
                     .buttonStyle(PeloraButtonStyle(kind: .quiet))
                     .kitTooltip("Find a command")
@@ -77,7 +81,7 @@ struct RootView: View {
                 }
                 Button("Open") { model.openProject() }
                     .buttonStyle(PeloraButtonStyle())
-                    .accessibilityLabel("Open")
+                    .kitTooltip("Open a saved Pelora film. ⌘O").accessibilityLabel("Open")
                 Button("Save") {
                     do {
                         try model.save()
@@ -89,11 +93,11 @@ struct RootView: View {
                 }
                 .buttonStyle(PeloraButtonStyle())
                 .disabled(model.document.takes.isEmpty)
-                .accessibilityLabel("Save")
+                .kitTooltip("Save this film and its edits. ⌘S").accessibilityLabel("Save")
                 Button("Export") { model.showExporter = true }
                     .buttonStyle(PeloraButtonStyle(kind: .primary))
-                    .disabled(model.document.takes.isEmpty)
-                    .accessibilityLabel("Export")
+                    .disabled(model.busy || model.document.timeline.clips.isEmpty)
+                    .kitTooltip("Choose a file format and export the edited film. ⌘E").accessibilityLabel("Export")
             }
         }
         .padding(.horizontal, 16)
@@ -158,7 +162,7 @@ private final class KeyCatcher: NSView {
                     if !model.isPlaying { model.togglePlayback() }
                     return nil
                 case "j":
-                    model.playhead = max(0, model.playhead - 1)
+                    model.seek(to: model.playhead - 1)
                     return nil
                 default:
                     return event

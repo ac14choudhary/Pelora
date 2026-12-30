@@ -1,6 +1,7 @@
 import Foundation
 
-public enum ZoomFocus: String, Codable, Sendable {
+public enum ZoomFocus: String, Codable, CaseIterable, Sendable {
+    case endpoints
     case followCursor
     case pinned
 }
@@ -55,6 +56,7 @@ public struct ZoomSettings: Equatable, Sendable, Codable {
     public var proximity: Double
     public var ease: Double
     public var instant: Bool
+    public var focus: ZoomFocus
 
     public init(
         enabled: Bool = true,
@@ -64,7 +66,8 @@ public struct ZoomSettings: Equatable, Sendable, Codable {
         groupGap: Double = 2.4,
         proximity: Double = 0.22,
         ease: Double = 0.62,
-        instant: Bool = false
+        instant: Bool = false,
+        focus: ZoomFocus = .endpoints
     ) {
         self.enabled = enabled
         self.scale = scale
@@ -74,6 +77,7 @@ public struct ZoomSettings: Equatable, Sendable, Codable {
         self.proximity = proximity
         self.ease = ease
         self.instant = instant
+        self.focus = focus
     }
 
     public init(from decoder: Decoder) throws {
@@ -85,6 +89,8 @@ public struct ZoomSettings: Equatable, Sendable, Codable {
         groupGap = try container.decodeIfPresent(Double.self, forKey: .groupGap) ?? 2.4
         proximity = try container.decodeIfPresent(Double.self, forKey: .proximity) ?? 0.22
         ease = try container.decodeIfPresent(Double.self, forKey: .ease) ?? 0.42
+        // Existing films keep the tracking choice used by their generated segments.
+        focus = try container.decodeIfPresent(ZoomFocus.self, forKey: .focus) ?? .followCursor
         instant = try container.decodeIfPresent(Bool.self, forKey: .instant) ?? false
     }
 }
@@ -141,7 +147,7 @@ public enum ZoomEngine {
                 sourceStart: start,
                 sourceEnd: end,
                 scale: settings.scale,
-                focus: .followCursor,
+                focus: settings.focus,
                 pinnedPoint: focus,
                 generated: true
             )
@@ -168,9 +174,15 @@ public enum ZoomEngine {
             let edge = min(sourceTime - segment.sourceStart, segment.sourceEnd - sourceTime)
             let weight = settings.instant ? 1 : smooth(edge / max(ramp, 0.001))
             guard weight > 0 else { continue }
-            let target = segment.focus == .pinned
-                ? segment.pinnedPoint
-                : followedCenter(track: track, segment: segment, at: sourceTime, scale: peak)
+            let target: Vec2
+            switch segment.focus {
+            case .pinned:
+                target = segment.pinnedPoint
+            case .endpoints:
+                target = endpointCenter(track: track, segment: segment, at: sourceTime, scale: peak)
+            case .followCursor:
+                target = followedCenter(track: track, segment: segment, at: sourceTime, scale: peak)
+            }
             // Interpolate the viewport, so scale and translation start and
             // finish together instead of hitting the image boundary mid-ramp.
             let destination = clampCenter(target, scale: peak)
@@ -202,36 +214,69 @@ public enum ZoomEngine {
         return x * x * x * (10 + x * (6 * x - 15))
     }
 
+    /// Capture the two actions once in source time. Movement between them cannot bend
+    /// the path, and a single click stays framed even if the mouse moves away.
+    private static func endpointCenter(
+        track: CursorTrack, segment: ZoomSegment, at time: Double, scale: Double
+    ) -> Vec2 {
+        let start = segment.sourceStart, end = segment.sourceEnd
+        let first = track.clicks.first { $0.isDown && $0.time >= start && $0.time <= end }
+        let last = track.clicks.last { $0.isDown && $0.time <= end && $0.time >= start }
+        func point(at t: Double) -> Vec2 {
+            let sample = track.sample(at: t)
+            return track.hasPointerTrack && sample.outsideCapture != true ? sample.position : segment.pinnedPoint
+        }
+        let a = clampCenter(first?.position ?? point(at: start), scale: scale)
+        let b = clampCenter(last?.position ?? point(at: end), scale: scale)
+        guard a.distance(to: b) > 0.14 / scale else { return a }
+
+        // Reserve a short hold at each end of a manual pan. Closely spaced clicks
+        // still get a gradual transition, even if they are just a few frames apart.
+        let margin = segment.duration * 0.22
+        let from = first?.time ?? start + margin
+        let to = last?.time ?? end - margin
+        let duration = min(segment.duration, max(0.55, to - from))
+        let begin = MathSupport.clamp((from + to - duration) * 0.5, start, end - duration)
+        return Vec2.lerp(a, b, smooth((time - begin) / duration))
+    }
+
+    /// Sample on a fixed source-time grid, independent of playback rate and seek order.
+    /// The safe area travels with the camera. Returning a few pixels after a large
+    /// movement therefore leaves it completely still, including at the screen edges.
     private static func followedCenter(
         track: CursorTrack, segment: ZoomSegment, at time: Double, scale: Double
     ) -> Vec2 {
         guard track.hasPointerTrack else { return segment.pinnedPoint }
-        // Frame the actual click before it happens. Small movements inside the
-        // safe area never move the camera. Look ahead when the cursor travels.
-        let firstClick = track.clicks.first {
+        let click = track.clicks.first {
             $0.isDown && $0.time >= segment.sourceStart && $0.time <= segment.sourceEnd
         }
-        let anchor = firstClick?.position ?? segment.pinnedPoint
-        let start = min(firstClick?.time ?? segment.sourceStart, segment.sourceStart + 0.8)
-        let safe = 0.17 / scale
-        func offset(_ displacement: Double) -> Double {
-            let outside = max(0, abs(displacement) - safe)
-            return (displacement < 0 ? -1 : 1) * outside * smooth(outside / 0.10)
-        }
-        var target = Vec2.zero
-        var total = 0.0
-        // Fixed work per frame, even when scrubbing a multi-minute recording.
-        for i in -12...12 {
-            let delta = Double(i) / 12
-            let t = min(segment.sourceEnd, max(start, time + 0.075 + delta * 0.29))
+        let start = min(click?.time ?? segment.sourceStart, segment.sourceStart + 0.8)
+        var center = clampCenter(click?.position ?? segment.pinnedPoint, scale: scale)
+        let safe = 0.145 / scale
+        let interval = 1.0 / 12
+        let lead = 0.38
+        let window = 0.72
+        let limit = min(segment.sourceEnd, time + lead, track.duration + interval)
+        guard limit >= start else { return center }
+        var result = center
+        var index = 0
+        while true {
+            let t = start + Double(index) * interval
+            guard t <= limit else { break }
+            index += 1
             let sample = track.sample(at: t)
-            let point = sample.outsideCapture == true ? anchor : sample.position
-            let w = (1 - delta * delta) * (1 - delta * delta)
-            let shift = Vec2(x: offset(point.x - anchor.x), y: offset(point.y - anchor.y))
-            target = target + clampCenter(anchor + shift, scale: scale) * w
-            total += w
+            guard sample.outsideCapture != true else { continue }
+            let p = sample.position
+            let next = clampCenter(Vec2(
+                x: MathSupport.clamp(center.x, p.x - safe, p.x + safe),
+                y: MathSupport.clamp(center.y, p.y - safe, p.y + safe)
+            ), scale: scale)
+            // Overlap eased movements. Older steps collapse into one settled centre.
+            let age = time + lead - t
+            result = age >= window ? next : result + (next - center) * smooth(age / window)
+            center = next
         }
-        return Vec2.lerp(clampCenter(anchor, scale: scale), target * (1 / total), smooth((time - start) / 0.30))
+        return result
     }
 
     private static func clampCenter(_ center: Vec2, scale: Double) -> Vec2 {

@@ -89,3 +89,22 @@ The native SwiftUI examples use a two-second test film at 12% margin. The guides
 The previews have 6 pt between them. A 4 pt gap separates each image from its 11 pt label in an approximately 14 pt line box. The speed, margin and blur rows each use 43 pt with 8 pt between rows. A test at 276 pt sidebar width exposed a clipped Gradient label. Its type can now shrink by up to 10% to fit. At the supported compact window size the margin presets and blur control remain visible.
 
 The media checks compared only the borders in two frames from each 60 fps MP4. Drift, Ribbons and Daisies all moved outside the recording. Each preset also passed the seek, double-speed and still-frame checks.
+
+## v8 · Clips and camera movement
+
+Ayush found the sidebar hierarchy confusing and the earlier and later actions unclear. He asked for tooltips, dependable timeline controls and a steadier zoom that could travel between two points. He identified the sidebar and timeline as the main trouble spots. He has not given a preference on the revised dimensions.
+
+[Before, three clips](rail-before-v8.png) · [Compact editor, 980 × 640](compact-v8.png) · [Standard editor, 1260 × 760](clips-v8.png) · [Camera options, 980 × 640](single-v8.png)
+
+The numbered list matches the Film lane. The top row gives the count and total playing time. The clip name sits above duration and speed. When several clips are present the selected number labels the Up and Down controls. Record and Import share a separate footer. The one-clip example hides reordering. The Seek thumb aligns with the playhead below it.
+
+| Window | Rail | Usable card width | Name and detail width | Inspector |
+| --- | ---: | ---: | ---: | ---: |
+| 980 × 640 | 184 | 160 | 106 | 288 |
+| 1260 × 760 | 204 | 180 | 126 | 316 |
+
+The native views use macOS points and 2× backing scale. Cards have a 12 pt outer inset, a 10 pt inner inset, a 26 pt number and an 8 pt gap before the text. Each 56 pt card contains a 13 pt semibold name with a roughly 16 pt line box and an 11 pt detail with a 13 pt line box, separated by 4 pt. The 6 pt gaps keep split clips together. The 32 pt move controls sit above the divider. Record and Import each occupy 36 pt with 8 pt between them.
+
+The compact inspector gives the camera selector 240 pt before scrollbars. Three 44 pt high controls share this width with 4 pt gaps. A 12 pt explanation uses roughly 15 pt per line below them. In the live test window a persistent scrollbar used 17 pt of the inspector width. The pointer toggle worked through its visible track and label. The annotated reference captures omit the scrollbar.
+
+The test film used synthetic media. The mouse checks exercised selection, both move directions and boundaries, undo and redo, splitting, deleting, trimming, scrubbing, all three camera modes, playback across a cut and all eight inspector tabs. Review how easy it is to find the selected clip after a move and whether Start & end holds the desired target on real recordings.

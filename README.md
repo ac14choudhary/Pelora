@@ -18,9 +18,23 @@ Projects are saved as `.pelora` packages under `~/Movies/Pelora`.
 - Drag the six dots on the left of the floating bar to move it. The eye icon hides it for the current take. Click Pelora’s menu bar icon and choose **Show recording controls** to restore it. To start without the bar, turn off **Recording options → Show floating controls**.
 - The bar, notes and launcher are excluded from new screen and area captures. Window capture records only the selected window. If macOS cannot confirm that the recorder can be excluded, the floating controls stay hidden. Use the menu bar or **⌃⌥⌘R** to finish.
 - After recording, **Canvas** opens on the right. Choose Motion, Gallery, Solid, Gradient or Image under **Background**. Use the 12% margin preset to try the new framing on existing films. Save the film to keep edits.
-- **Zoom** adjusts transitions and automatic magnification. Click a zoom on the timeline to change its timing or focus. Turn off **Follow pointer** to position the focus manually. **Rebuild automatic zooms** uses the selected take’s recorded clicks and typing and keeps manual zooms.
+- Select a numbered clip on the left to jump to its start. **Up** moves it earlier in the film and **Down** moves it later. These controls appear when the film has more than one clip. Hover over a button for help. **Record screen** and **Import video** append to the current film.
+- Click or drag **Seek** to position the playhead. **Split** becomes available inside a clip. Drag a selected clip’s edge to preview the trim. The arrows in the header undo or redo edits, including clip reordering and trimming.
+- Click **Add zoom** to start a fixed zoom at the playhead and preview its midpoint. To edit an existing zoom, click its block in the Zooms lane or select it from the Zoom list. Manual edits are kept when you rebuild automatic zooms.
 - Choose **MP4** or **MOV** and **60 fps** for smooth motion. The editor targets 60 Hz and uses a smaller preview during playback. Export uses the resolution selected in the export sheet.
 - The right sidebar also groups clip edits and annotations under **Clip**, cursor styling under **Pointer**, and webcam placement under **Camera**. **Audio**, **Captions** and **Privacy** each have their own tab. Keyboard shortcut overlays are under **Captions**.
+
+### Zoom movement
+
+For a new recording, **Zoom → Automatic zoom** sets the movement used across automatic zooms. Selecting a zoom on the timeline lets you override its movement individually. Saved films keep their previous tracking settings.
+
+| Mode | How it moves |
+| --- | --- |
+| Start & end | The default for new automatic zooms. The camera eases directly from the first click to the last and ignores detours. One click stays framed. Without clicks it uses the pointer positions at the zoom boundaries. |
+| Follow | A moving safe area absorbs small motions. Larger changes overlap smoothly, and leaving the captured area holds the last view. |
+| Fixed | Stay on one point. Adjust Focus X and Y on the selected zoom. Imported clips without pointer data use this mode. |
+
+The [sidebar, timeline and zoom examples](docs/spacing/README.md#v8--clips-and-camera-movement) show the controls at both editor sizes.
 
 ### Motion backgrounds
 
@@ -110,7 +124,7 @@ Export           MP4, MOV, GIF, or ProRes, including 4444 with alpha
 | `PeloraCore` | Timeline, cursor smoothing, zoom planning, captions, redaction scan, region tracking, project JSON. |
 | Capture | `ScreenCaptureSession`, microphone, camera, USB device, countdown, recording clock. |
 | CursorTracking | Listen-only event tap. Ordinary typing is stored as timing only, not as characters. |
-| ZoomEngine | Groups nearby clicks and typing, starts the zoom before the action, and follows the pointer after it leaves a safe area. |
+| ZoomEngine | Groups clicks and typing, then calculates start-to-end, follow or fixed camera movement in source time. |
 | Renderer | `FrameComposer` draws backdrop, frame, zoom crop, loupe, pointer, camera, shortcuts, captions, and masks. |
 | Timeline | Clips point at takes. Zooms, captions, masks, and camera layouts stay editable after cuts. |
 | Export | Renders each output frame, writes H.264 or ProRes, and muxes system audio and microphone. |

@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct KitSelect<Value: Hashable>: View {
+    @Environment(\.beforeInspectorEdit) private var beforeEdit
     var title: String
     @Binding var selection: Value
     var options: [(Value, String)]
@@ -76,7 +77,9 @@ struct KitSelect<Value: Hashable>: View {
                 return .handled
             }
             .popover(isPresented: $open, arrowEdge: .bottom) {
-                KitSelectMenu(selection: $selection, options: options, highlight: highlight ?? selection, open: $open)
+                KitSelectMenu(selection: Binding(get: { selection }, set: { value in
+                    if value != selection { beforeEdit(); selection = value }
+                }), options: options, highlight: highlight ?? selection, open: $open)
             }
             .accessibilityLabel(title.isEmpty ? "Select" : title)
             .accessibilityValue(currentLabel)
@@ -101,6 +104,7 @@ struct KitSelect<Value: Hashable>: View {
 
     private func commitHighlight() {
         if open, let highlight {
+            if selection != highlight { beforeEdit() }
             selection = highlight
             open = false
             self.highlight = nil

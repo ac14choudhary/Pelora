@@ -1,6 +1,11 @@
 import SwiftUI
 
+extension EnvironmentValues {
+    @Entry var beforeInspectorEdit: @MainActor () -> Void = {}
+}
+
 struct KitSlider: View {
+    @Environment(\.beforeInspectorEdit) private var beforeEdit
     @Binding var value: Double
     var range: ClosedRange<Double>
     var label: String
@@ -40,6 +45,7 @@ struct KitSlider: View {
                 DragGesture(minimumDistance: 0)
                     .onChanged { gesture in
                         guard isEnabled else { return }
+                        if !dragging { beforeEdit() }
                         dragging = true
                         let x = min(max(gesture.location.x - thumb / 2, 0), travel)
                         value = range.lowerBound + Double(x / travel) * span
@@ -58,8 +64,10 @@ struct KitSlider: View {
             let step = (range.upperBound - range.lowerBound) / 20
             switch direction {
             case .left, .down:
+                beforeEdit()
                 value = max(range.lowerBound, value - step)
             case .right, .up:
+                beforeEdit()
                 value = min(range.upperBound, value + step)
             default:
                 break
@@ -72,8 +80,10 @@ struct KitSlider: View {
             let step = (range.upperBound - range.lowerBound) / 20
             switch direction {
             case .increment:
+                beforeEdit()
                 value = min(range.upperBound, value + step)
             case .decrement:
+                beforeEdit()
                 value = max(range.lowerBound, value - step)
             @unknown default:
                 break

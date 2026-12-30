@@ -9,24 +9,31 @@ struct TimelinePane: View {
     @State private var trimOrigin: (clip: Clip, total: Double)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        VStack(alignment: .leading, spacing: compact ? 6 : 8) {
             HStack(spacing: 8) {
                 Button(model.isPlaying ? "Pause" : "Play") { model.togglePlayback() }
                     .buttonStyle(PeloraButtonStyle(kind: .primary))
                     .fixedSize()
+                    .disabled(model.busy || model.document.timeline.clips.isEmpty)
+                    .kitTooltip("Play or pause the film. Space")
                     .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
                 Button("Split") { model.splitAtPlayhead() }
                     .buttonStyle(PeloraButtonStyle())
                     .fixedSize()
+                    .disabled(!model.canSplit)
+                    .kitTooltip(model.canSplit ? "Divide the clip at the playhead." : "Move the playhead inside a clip to split it.")
                     .accessibilityLabel("Split at the playhead")
                 Button("Delete clip") { model.deleteSelectedClip() }
                     .buttonStyle(PeloraButtonStyle(kind: .destructive))
-                    .disabled(model.selectedClipID == nil)
+                    .disabled(model.busy || model.selectedClip == nil)
+                    .kitTooltip("Remove the selected clip from the timeline. The source recording stays in the project.")
                     .fixedSize()
                     .accessibilityLabel("Delete clip")
                 Button("Add zoom") { model.addManualZoom() }
                     .buttonStyle(PeloraButtonStyle())
                     .fixedSize()
+                    .disabled(!model.canAddZoom)
+                    .kitTooltip(model.canAddZoom ? "Start a zoom here and preview its midpoint." : "Leave at least 0.1 seconds before the end of the clip.")
                     .accessibilityLabel("Add zoom")
                 Spacer(minLength: 0)
                 if !compact {
@@ -42,12 +49,19 @@ struct TimelinePane: View {
             .padding(.horizontal, 16)
             .padding(.top, 8)
 
-            PeloraSliderTrack(
-                value: $model.playhead,
-                range: 0...max(model.document.timeline.outputDuration, 0.1),
-                label: "Playhead",
-                readout: String(format: "%.2f seconds", model.playhead)
-            )
+            HStack(spacing: 8) {
+                Text("Seek").font(PeloraTheme.caption.weight(.semibold))
+                    .foregroundStyle(PeloraTheme.mute).frame(width: 48, alignment: .leading)
+                PeloraSliderTrack(
+                    value: Binding(get: { model.playhead }, set: { model.seek(to: $0) }),
+                    range: 0...max(model.document.timeline.outputDuration, 0.001),
+                    label: "Playhead",
+                    readout: String(format: "%.2f seconds", model.playhead)
+                )
+                .padding(.horizontal, -8) // align the thumb centre to the lane edges
+                .disabled(model.document.timeline.clips.isEmpty)
+                .kitTooltip("Drag or click to preview a moment in the film.")
+            }
             .padding(.horizontal, 16)
 
             waveformLane
@@ -59,7 +73,7 @@ struct TimelinePane: View {
                     clipBlock(
                         start: model.document.timeline.outputStart(ofClipAt: index),
                         clip: clip,
-                        label: model.document.take(id: clip.takeID)?.name ?? "Clip"
+                        label: "\(index + 1) · \(model.document.take(id: clip.takeID)?.name ?? "Clip")"
                     )
                 }
                 ForEach(model.document.resolvedFinish.flags, id: \.self) { flag in
@@ -73,16 +87,12 @@ struct TimelinePane: View {
                     ForEach(Array(model.document.timeline.outputSpans(takeID: zoom.takeID, sourceStart: zoom.sourceStart, sourceEnd: zoom.sourceEnd).enumerated()), id: \.offset) { _, span in
                         block(
                             start: span.start,
-                            duration: max(span.duration, 0.05),
+                            duration: span.duration,
                             label: String(format: "%.1f×", zoom.scale),
-                            selected: model.selectedZoomID == zoom.id
-                        )
+                            selected: model.selectedZoomID == zoom.id,
+                            help: "Preview this zoom and edit its camera movement."
+                        ) { model.selectZoom(zoom.id, in: span) }
                         .opacity(zoom.enabled && (!zoom.generated || model.document.zoomSettings.enabled) ? 1 : 0.42)
-                        .onTapGesture {
-                            model.selectedZoomID = zoom.id
-                            model.selectedClipID = model.document.timeline.locate(outputTime: span.start + span.duration / 2)?.clip.id
-                            model.inspector = .zoom
-                        }
                     }
                 }
                 playheadMark
@@ -94,9 +104,13 @@ struct TimelinePane: View {
                         start: layout.outputStart,
                         duration: max(layout.outputEnd - layout.outputStart, 0.05),
                         label: layout.stage?.label ?? "Camera",
-                        selected: model.selectedLayoutID == layout.id
-                    )
-                    .onTapGesture { model.selectedLayoutID = layout.id; model.inspector = .camera }
+                        selected: model.selectedLayoutID == layout.id,
+                        help: "Preview and edit this camera layout."
+                    ) {
+                        model.seek(to: (layout.outputStart + layout.outputEnd) / 2)
+                        model.selectedLayoutID = layout.id
+                        model.inspector = .camera
+                    }
                 }
                 playheadMark
             }
@@ -106,11 +120,14 @@ struct TimelinePane: View {
                     ForEach(Array(model.document.timeline.outputSpans(takeID: cue.takeID, sourceStart: cue.sourceStart, sourceEnd: cue.sourceEnd).enumerated()), id: \.offset) { _, span in
                         block(
                             start: span.start,
-                            duration: max(span.duration, 0.05),
+                            duration: span.duration,
                             label: cue.text,
-                            selected: false
-                        )
-                        .onTapGesture { model.inspector = .captions }
+                            selected: false,
+                            help: "Preview this caption and open the caption editor."
+                        ) {
+                            model.seek(to: span.start + span.duration / 2)
+                            model.inspector = .captions
+                        }
                     }
                 }
                 playheadMark
@@ -156,7 +173,7 @@ struct TimelinePane: View {
                 ZStack(alignment: .leading) {
                     RoundedRectangle(cornerRadius: PeloraTheme.radiusSmall, style: .continuous)
                         .fill(PeloraTheme.paper)
-                    content()
+                    ZStack(alignment: .leading) { content() }
                         .frame(width: proxy.size.width, height: 28, alignment: .leading)
                 }
             }
@@ -168,7 +185,7 @@ struct TimelinePane: View {
     }
 
     private var playheadMark: some View {
-        let total = max(model.document.timeline.outputDuration, 0.1)
+        let total = max(model.document.timeline.outputDuration, 0.001)
         return GeometryReader { proxy in
             Rectangle()
                 .fill(PeloraTheme.clayInk)
@@ -180,17 +197,17 @@ struct TimelinePane: View {
     }
 
     private func clipBlock(start: Double, clip: Clip, label: String) -> some View {
-        let total = max(model.document.timeline.outputDuration, 0.1)
+        let total = max(model.document.timeline.outputDuration, 0.001)
         return GeometryReader { proxy in
             let x = proxy.size.width * start / total
-            let width = max(proxy.size.width * clip.outputDuration / total, 16)
+            let width = max(proxy.size.width * clip.outputDuration / total, 1)
             let selected = model.selectedClipID == clip.id
             let hovering = hoveringClipID == clip.id
             ZStack(alignment: .leading) {
                 Text(label)
                     .font(PeloraTheme.caption.weight(.medium))
                     .lineLimit(1)
-                    .padding(.horizontal, selected ? 21 : 10)
+                    .padding(.horizontal, min(selected ? 21 : 10, width / 3))
                     .frame(width: width, height: 26, alignment: .leading)
                     .background(selected ? PeloraTheme.lagoon : (hovering ? PeloraTheme.lagoon.opacity(0.28) : PeloraTheme.lagoon.opacity(0.18)))
                     .foregroundStyle(selected ? Color.white : PeloraTheme.ink)
@@ -211,8 +228,11 @@ struct TimelinePane: View {
                     }
                 }
             }
+            .contentShape(Rectangle())
+            .onTapGesture { model.selectClip(clip.id) }
+            .accessibilityAction { model.selectClip(clip.id) }
+            .help("Select this clip and jump to its start. Drag the edge handles to trim it.")
             .offset(x: x, y: 1)
-            .onTapGesture { model.selectedClipID = clip.id; model.inspector = .clip }
             .onHover { hoveringClipID = $0 ? clip.id : (hoveringClipID == clip.id ? nil : hoveringClipID) }
             .accessibilityLabel(label)
             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -227,8 +247,7 @@ struct TimelinePane: View {
                 if trimOrigin == nil {
                     model.checkpoint()
                     trimOrigin = (clip, total)
-                    model.selectedClipID = clip.id
-                    model.inspector = .clip
+                    model.selectClip(clip.id)
                 }
                 guard let origin = trimOrigin else { return }
                 let delta = value.translation.width / max(width, 1) * origin.total * max(origin.clip.speed, 0.05)
@@ -241,29 +260,40 @@ struct TimelinePane: View {
     }
 
     private func flagMark(_ time: Double) -> some View {
-        let total = max(model.document.timeline.outputDuration, 0.1)
+        let total = max(model.document.timeline.outputDuration, 0.001)
         return GeometryReader { proxy in
             Rectangle()
                 .fill(PeloraTheme.clay)
                 .frame(width: 2, height: 22)
                 .offset(x: proxy.size.width * time / total, y: 3)
+                .allowsHitTesting(false)
         }
     }
 
-    private func block(start: Double, duration: Double, label: String, selected: Bool) -> some View {
-        let total = max(model.document.timeline.outputDuration, 0.1)
+    private func block(start: Double, duration: Double, label: String, selected: Bool,
+                       help: String, action: @escaping () -> Void) -> some View {
+        let total = max(model.document.timeline.outputDuration, 0.001)
         return GeometryReader { proxy in
             let x = proxy.size.width * start / total
-            let width = max(proxy.size.width * duration / total, 8)
-            Text(label)
-                .font(PeloraTheme.caption.weight(.medium))
-                .lineLimit(1)
-                .padding(.horizontal, 8)
-                .frame(width: width, height: 22, alignment: .leading)
-                .background(selected ? PeloraTheme.lagoon : PeloraTheme.lagoon.opacity(0.18))
-                .foregroundStyle(selected ? Color.white : PeloraTheme.ink)
-                .clipShape(RoundedRectangle(cornerRadius: PeloraTheme.radiusSmall, style: .continuous))
-                .offset(x: x, y: 3)
+            let width = max(proxy.size.width * duration / total, 1)
+            // Only the visible span owns the button. A full-lane gesture would
+            // allow the last item to intercept clicks on its neighbours.
+            Button(action: action) {
+                Text(label)
+                    .font(PeloraTheme.caption.weight(.medium))
+                    .lineLimit(1)
+                    .padding(.horizontal, min(8, width / 4))
+                    .frame(width: width, height: 22, alignment: .leading)
+                    .background(selected ? PeloraTheme.lagoon : PeloraTheme.lagoon.opacity(0.18))
+                    .foregroundStyle(selected ? Color.white : PeloraTheme.ink)
+                    .clipShape(RoundedRectangle(cornerRadius: PeloraTheme.radiusSmall, style: .continuous))
+                    .frame(height: 28)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .kitTooltip(help)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .offset(x: x)
         }
     }
 }

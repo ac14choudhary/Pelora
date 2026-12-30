@@ -3,11 +3,13 @@ import SwiftUI
 struct KitSwitch: View {
     var title: String
     @Binding var isOn: Bool
+    @Environment(\.beforeInspectorEdit) private var beforeEdit
     @State private var hovering = false
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
         Button {
+            beforeEdit()
             isOn.toggle()
         } label: {
             HStack(spacing: 8) {

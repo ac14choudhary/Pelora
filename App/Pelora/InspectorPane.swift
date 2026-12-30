@@ -59,6 +59,7 @@ struct InspectorPane: View {
             }.id(model.inspector)
         }
         .background(PeloraTheme.paper)
+        .environment(\.beforeInspectorEdit, { model.checkpoint() })
     }
 
     @ViewBuilder private var framePanel: some View {
@@ -94,7 +95,7 @@ struct InspectorPane: View {
             slider("Inset", value: $model.document.style.inset, range: 0...0.06)
             PeloraToggle(title: "Device frame", isOn: finishBinding(\.deviceFrame))
             Button("Match the take’s shape") {
-                if let take = model.document.takes.last {
+                if let take = model.selectedClip.flatMap({ model.document.take(id: $0.takeID) }) ?? model.document.takes.last {
                     model.document.style.aspect = AutoAspect.nearest(width: take.pixelWidth, height: take.pixelHeight)
                 }
             }
@@ -324,6 +325,17 @@ struct InspectorPane: View {
     }
 
     @ViewBuilder private var cameraPanel: some View {
+        if let clip = model.selectedClip, model.document.take(id: clip.takeID)?.cameraFile == nil {
+            PeloraSection(title: "Camera") {
+                Text("This clip has no camera video. Turn on Camera in the recorder to use the layout and effects on your next take.")
+                    .font(PeloraTheme.label).foregroundStyle(PeloraTheme.mute).fixedSize(horizontal: false, vertical: true)
+            }
+        } else {
+            cameraControls
+        }
+    }
+
+    @ViewBuilder private var cameraControls: some View {
         PeloraSection(title: "Camera") {
             PeloraToggle(title: "Show camera", isOn: $model.document.style.webcam.visible)
             PeloraMenu(
@@ -354,17 +366,18 @@ struct InspectorPane: View {
             PeloraMenu(title: "Split", selection: finishBinding(\.splitAxis), options: SplitAxis.allCases.map { ($0, $0.label) })
             Button("Add layout at playhead") {
                 model.checkpoint()
-                model.document.layouts.append(
-                    LayoutSegment(
-                        outputStart: model.playhead,
-                        outputEnd: min(model.document.timeline.outputDuration, model.playhead + 3),
-                        webcam: model.document.style.webcam,
-                        stage: model.finish.cameraStage,
-                        splitAxis: model.finish.splitAxis
-                    )
+                let layout = LayoutSegment(
+                    outputStart: model.playhead,
+                    outputEnd: min(model.document.timeline.outputDuration, model.playhead + 3),
+                    webcam: model.document.style.webcam,
+                    stage: model.finish.cameraStage,
+                    splitAxis: model.finish.splitAxis
                 )
+                model.document.layouts.append(layout)
+                model.selectedLayoutID = layout.id
             }
             .buttonStyle(PeloraButtonStyle())
+            .disabled(model.playhead >= model.document.timeline.outputDuration)
             if let layout = model.document.layouts.first(where: { $0.id == model.selectedLayoutID }) {
                 slider("Layout starts", value: layoutBinding(layout.id, \.outputStart), range: 0...max(model.document.timeline.outputDuration, 0.1))
                 slider("Layout ends", value: layoutBinding(layout.id, \.outputEnd), range: 0.1...max(model.document.timeline.outputDuration, 0.2))
@@ -377,7 +390,9 @@ struct InspectorPane: View {
                         .font(PeloraTheme.label)
                     Spacer()
                     Button("Remove") {
+                        model.checkpoint()
                         model.document.layouts.removeAll { $0.id == layout.id }
+                        if model.selectedLayoutID == layout.id { model.selectedLayoutID = nil }
                     }
                     .buttonStyle(PeloraButtonStyle(kind: .quiet))
                 }
@@ -398,14 +413,16 @@ struct InspectorPane: View {
             if let clip = model.selectedClip, let take = model.document.take(id: clip.takeID) {
                 slider("Speed", value: speedBinding(clip), range: 0.5...4, format: "%.2g×")
                 slider("Volume", value: volumeBinding(clip), range: 0...1)
-                slider("Trim start", value: trimStartBinding(clip, take: take), range: 0...max(take.duration - 0.05, 0.05))
-                slider("Trim end", value: trimEndBinding(clip, take: take), range: 0.05...max(take.duration, 0.1))
+                slider("Trim start", value: trimStartBinding(clip, take: take), range: 0...max(clip.sourceEnd - 0.05, 0.001), format: "%.2f s")
+                slider("Trim end", value: trimEndBinding(clip, take: take), range: (clip.sourceStart + 0.05)...max(take.duration, clip.sourceStart + 0.051), format: "%.2f s")
                 if take.cursor.hasPointerTrack {
                     PeloraToggle(title: "Hide pointer on this clip", isOn: hideCursorBinding(clip))
                     PeloraToggle(title: "Smooth pointer on this clip", isOn: smoothBinding(clip))
                 }
-                Button("Speed up typing") { model.speedUpTyping() }
-                    .buttonStyle(PeloraButtonStyle())
+                if take.cursor.keys.contains(where: \.isTyping) {
+                    Button("Speed up typing") { model.speedUpTyping() }
+                        .buttonStyle(PeloraButtonStyle())
+                }
             } else {
                 Text("Select a take on the left.")
                     .font(PeloraTheme.label)
@@ -413,10 +430,16 @@ struct InspectorPane: View {
             }
         }
         PeloraSection(title: "Quick edits") {
-            Button("Shorten long pauses") { model.shortenPauses() }
-                .buttonStyle(PeloraButtonStyle())
-            Button("Cut filler lines") { model.removeFillerLines() }
-                .buttonStyle(PeloraButtonStyle())
+            if model.document.captions.isEmpty {
+                Button("Open captions") { model.inspector = .captions }
+                    .buttonStyle(PeloraButtonStyle())
+                    .help("Generate captions before cutting pauses or filler lines.")
+            } else {
+                Button("Shorten long pauses") { model.shortenPauses() }
+                    .buttonStyle(PeloraButtonStyle())
+                Button("Cut filler lines") { model.removeFillerLines() }
+                    .buttonStyle(PeloraButtonStyle())
+            }
         }
         PeloraSection(title: "Annotations") {
             Button("Add arrow") { model.addAnnotation(kind: .arrow) }
@@ -435,19 +458,57 @@ struct InspectorPane: View {
             PeloraSection(title: "Selected zoom") {
                 let duration = model.document.take(id: zoom.takeID)?.duration ?? zoom.sourceEnd
                 PeloraToggle(title: "Enabled", isOn: zoomEnabledBinding(zoom.id))
+                if model.document.take(id: zoom.takeID)?.cursor.hasPointerTrack == true {
+                    cameraModes(zoom.focus, automatic: false) { model.setZoomFocus($0, id: zoom.id) }
+                } else {
+                    Text("No pointer track. Set a fixed focus below.")
+                        .font(PeloraTheme.label).foregroundStyle(PeloraTheme.mute)
+                }
                 slider("Magnification", value: zoomScaleBinding(zoom.id), range: 1.1...3, format: "%.2f×")
                 slider("Start", value: zoomStartBinding(zoom.id), range: 0...max(zoom.sourceEnd - 0.1, 0.01), format: "%.2f s")
                 slider("End", value: zoomEndBinding(zoom.id), range: (zoom.sourceStart + 0.1)...max(zoom.sourceStart + 0.11, duration), format: "%.2f s")
-                PeloraToggle(title: "Follow pointer", isOn: zoomFollowBinding(zoom.id))
-                if zoom.focus == .pinned {
+                if zoom.focus == .pinned || model.document.take(id: zoom.takeID)?.cursor.hasPointerTrack != true {
                     slider("Focus X", value: focusBinding(zoom.id, \.x), range: 0...100, format: "%.0f%%")
                     slider("Focus Y", value: focusBinding(zoom.id, \.y), range: 0...100, format: "%.0f%%")
                 }
+                Button("Zoom list") { model.selectedZoomID = nil }
+                    .buttonStyle(PeloraButtonStyle())
                 Button("Remove zoom") {
                     model.checkpoint()
                     model.document.zooms.removeAll { $0.id == zoom.id }
                     model.selectedZoomID = nil
                 }.buttonStyle(PeloraButtonStyle())
+            }
+        }
+        if model.selectedZoomID == nil, let clip = model.selectedClip {
+            let zooms = model.document.zooms.filter {
+                $0.takeID == clip.takeID && $0.sourceStart < clip.sourceEnd && $0.sourceEnd > clip.sourceStart
+            }.sorted { $0.sourceStart < $1.sourceStart }
+            if !zooms.isEmpty {
+                PeloraSection(title: "Zooms in this clip") {
+                    if zooms.count > 3 {
+                        Menu("Select a zoom (\(zooms.count))") {
+                            ForEach(zooms) { zoom in
+                                Button(String(format: "%.2f–%.2f s · %.2f×", zoom.sourceStart, zoom.sourceEnd, zoom.scale)) {
+                                    model.previewZoom(zoom.id)
+                                }
+                            }
+                        }
+                    } else {
+                        ForEach(zooms) { zoom in
+                            Button { model.previewZoom(zoom.id) } label: {
+                                HStack {
+                                    Text(zoom.generated ? "Auto" : "Manual")
+                                    Spacer()
+                                    Text(String(format: "%.2f–%.2f s", zoom.sourceStart, zoom.sourceEnd))
+                                    Image(systemName: "chevron.right")
+                                }
+                            }
+                            .buttonStyle(PeloraButtonStyle(size: .sm))
+                            .help("Preview and edit this zoom.")
+                        }
+                    }
+                }
             }
         }
         PeloraSection(title: "Motion") {
@@ -463,10 +524,9 @@ struct InspectorPane: View {
             }
         }
         PeloraSection(title: "Automatic zoom") {
-            PeloraToggle(title: "Follow clicks and typing", isOn: Binding(
+            PeloraToggle(title: "Zoom on clicks and typing", isOn: Binding(
                 get: { model.document.zoomSettings.enabled },
                 set: { enabled in
-                    model.checkpoint()
                     model.document.zoomSettings.enabled = enabled
                     if enabled {
                         for id in model.document.takes.map(\.id) where !model.document.zooms.contains(where: { $0.takeID == id && $0.generated }) {
@@ -476,6 +536,7 @@ struct InspectorPane: View {
                 }
             ))
             if model.document.zoomSettings.enabled {
+                cameraModes(model.document.zoomSettings.focus, automatic: true) { model.setAutomaticFocus($0) }
                 slider("Magnification", value: Binding(
                     get: { model.document.zoomSettings.scale },
                     set: { value in
@@ -514,8 +575,10 @@ struct InspectorPane: View {
             (model.document.zooms.first { $0.id == id }?.pinnedPoint[keyPath: axis] ?? 0.5) * 100
         }, set: { value in
             guard let i = model.document.zooms.firstIndex(where: { $0.id == id }) else { return }
+            model.document.zooms[i].focus = .pinned
             model.document.zooms[i].pinnedPoint[keyPath: axis] = value / 100
             model.document.zooms[i].generated = false
+            model.previewZoom(id)
         })
     }
 
@@ -554,6 +617,8 @@ struct InspectorPane: View {
             }
             Button("Save captions…") { model.exportCaptions() }
                 .buttonStyle(PeloraButtonStyle())
+                .disabled(model.document.captions.isEmpty)
+                .help("Generate captions first, then save them as a subtitle file.")
         }
         if !model.document.captions.isEmpty {
             PeloraSection(title: "Transcript") {
@@ -672,6 +737,7 @@ struct InspectorPane: View {
                 if let index = model.document.zooms.firstIndex(where: { $0.id == id }) {
                     model.document.zooms[index].sourceStart = max(0, min(value, model.document.zooms[index].sourceEnd - 0.1))
                     model.document.zooms[index].generated = false
+                    model.previewZoom(id)
                 }
             }
         )
@@ -684,6 +750,7 @@ struct InspectorPane: View {
                 if let index = model.document.zooms.firstIndex(where: { $0.id == id }) {
                     model.document.zooms[index].sourceEnd = max(value, model.document.zooms[index].sourceStart + 0.1)
                     model.document.zooms[index].generated = false
+                    model.previewZoom(id)
                 }
             }
         )
@@ -707,21 +774,36 @@ struct InspectorPane: View {
                 if let index = model.document.zooms.firstIndex(where: { $0.id == id }) {
                     model.document.zooms[index].scale = value
                     model.document.zooms[index].generated = false
+                    model.previewZoom(id)
                 }
             }
         )
     }
 
-    private func zoomFollowBinding(_ id: UUID) -> Binding<Bool> {
-        Binding(
-            get: { model.document.zooms.first { $0.id == id }?.focus == .followCursor },
-            set: { value in
-                if let index = model.document.zooms.firstIndex(where: { $0.id == id }) {
-                    model.document.zooms[index].focus = value ? .followCursor : .pinned
-                    model.document.zooms[index].generated = false
+    private func cameraModes(_ selection: ZoomFocus, automatic: Bool, choose: @escaping (ZoomFocus) -> Void) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 4) {
+                ForEach(ZoomFocus.allCases, id: \.self) { mode in
+                    let active = selection == mode
+                    Button { choose(mode) } label: {
+                        VStack(spacing: 4) {
+                            Image(systemName: mode.symbol).font(.system(size: 14)).frame(height: 16)
+                            Text(mode.title).font(.system(size: 11, weight: .medium)).lineLimit(1)
+                        }
+                        .frame(maxWidth: .infinity).frame(height: 44)
+                        .foregroundStyle(active ? Color.white : PeloraTheme.ink)
+                        .background(active ? PeloraTheme.lagoon : PeloraTheme.paper, in: RoundedRectangle(cornerRadius: 7))
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .kitTooltip(mode.hint(automatic: automatic))
+                    .accessibilityLabel(mode.title + (automatic ? " for automatic zooms" : " for this zoom"))
+                    .accessibilityAddTraits(active ? .isSelected : [])
                 }
             }
-        )
+            Text(selection.hint(automatic: automatic))
+                .font(PeloraTheme.label).foregroundStyle(PeloraTheme.mute).fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private func finishBinding<Value>(_ keyPath: WritableKeyPath<FilmFinish, Value>) -> Binding<Value> {
@@ -843,8 +925,35 @@ struct InspectorPane: View {
                 if let index = model.document.zooms.firstIndex(where: { $0.id == id }) {
                     model.document.zooms[index].enabled = value
                     model.document.zooms[index].generated = false
+                    model.previewZoom(id)
                 }
             }
         )
+    }
+}
+
+private extension ZoomFocus {
+    var title: String {
+        switch self {
+        case .endpoints: "Start & end"
+        case .followCursor: "Follow"
+        case .pinned: "Fixed"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .endpoints: "arrow.right.to.line"
+        case .followCursor: "cursorarrow.motionlines"
+        case .pinned: "scope"
+        }
+    }
+
+    func hint(automatic: Bool) -> String {
+        switch self {
+        case .endpoints: "Glide between clicks. With no clicks, use the pointer’s start and end."
+        case .followCursor: "Follow the pointer smoothly. Small movements leave the camera still."
+        case .pinned: automatic ? "Hold each zoom on its first action." : "Stay on one point. Adjust Focus X and Y to frame the action."
+        }
     }
 }

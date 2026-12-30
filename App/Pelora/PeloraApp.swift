@@ -42,9 +42,9 @@ struct PeloraApp: App {
                     .keyboardShortcut("s")
             }
             CommandGroup(replacing: .undoRedo) {
-                Button("Undo") { model.undo() }
+                Button("Undo") { model.undo() }.disabled(!model.canUndo)
                     .keyboardShortcut("z")
-                Button("Redo") { model.redo() }
+                Button("Redo") { model.redo() }.disabled(!model.canRedo)
                     .keyboardShortcut("z", modifiers: [.command, .shift])
             }
             CommandGroup(after: .pasteboard) {
@@ -54,7 +54,7 @@ struct PeloraApp: App {
             CommandGroup(after: .sidebar) {
                 Button(model.isPlaying ? "Pause" : "Play") { model.togglePlayback() }
                     .keyboardShortcut(.space, modifiers: [])
-                    .disabled(model.usesLauncher)
+                    .disabled(model.usesLauncher || model.document.timeline.clips.isEmpty)
                 Button("Find a Command…") { model.showCommandMenu = true }
                     .keyboardShortcut("k")
                 Button("Speaker Notes") {
@@ -75,17 +75,17 @@ struct PeloraApp: App {
                 Button("Flag This Moment") { model.flagMoment() }
                     .disabled(!model.isRecording)
                 Divider()
-                Button("Split at Playhead") { model.splitAtPlayhead() }
+                Button("Split at Playhead") { model.splitAtPlayhead() }.disabled(!model.canSplit)
                     .keyboardShortcut("b")
-                Button("Add a Zoom") { model.addManualZoom() }
+                Button("Add a Zoom") { model.addManualZoom() }.disabled(!model.canAddZoom)
                 Button("Add a Cover") { model.addManualMask() }
             }
             CommandMenu("Export") {
                 Button("Export Film…") { model.showExporter = true }
                     .keyboardShortcut("e")
-                    .disabled(model.usesLauncher || model.busy)
+                    .disabled(model.usesLauncher || model.busy || model.document.timeline.clips.isEmpty)
                 Button("Copy This Frame") { model.copyCurrentFrame() }
-                    .disabled(model.usesLauncher || model.busy)
+                    .disabled(model.usesLauncher || model.busy || model.document.timeline.clips.isEmpty)
                 Button("Save Captions…") { model.exportCaptions() }
                     .disabled(model.document.captions.isEmpty)
             }
@@ -116,7 +116,7 @@ struct PeloraApp: App {
             Divider()
             Button("Open Film…") { model.openProject() }
             Button("Export…") { model.showExporter = true }
-                .disabled(model.usesLauncher || model.busy)
+                .disabled(model.usesLauncher || model.busy || model.document.timeline.clips.isEmpty)
         }
     }
 }
