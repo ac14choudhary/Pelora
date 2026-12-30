@@ -38,7 +38,7 @@ In Xcode:
 2. If Xcode asks to trust the local `PeloraCore` package, allow it.
 3. Press Run.
 
-The project is signed ad hoc (`CODE_SIGN_IDENTITY = "-"`) so it can launch locally. If macOS keeps forgetting Screen Recording permission after a rebuild, set your Development Team in the Pelora target’s Signing settings and run again.
+For repeat builds, run **Tools/configure-signing.sh** from the repository root before building. It selects an existing Apple Development identity and writes the team setting into the ignored file **App/Signing.local.xcconfig**. If you have multiple teams, pass the 10-character team ID as the first argument. Both Debug and Release read this setting. Without a configured team, local builds use ad hoc signing and changing the binary can invalidate prior permissions.
 
 You can also regenerate the Xcode project from `project.yml` with [XcodeGen](https://github.com/yonaskolb/XcodeGen):
 
@@ -50,17 +50,21 @@ open Pelora.xcodeproj
 
 ### Permissions
 
-On the first take, allow:
+For a single display or window, choose **Choose display & record** or **Choose window & record**, then confirm your choice in the macOS picker. Pelora only uses the selected source. During one-time display capture, use the Pelora menu bar icon or **⌃⌥⌘R** to finish. The floating bar and notes stay hidden, and notification filtering is unavailable for that display.
+
+To enable the built-in source lists, floating display controls and area selection, click **Allow** beside **Screen & System Audio Recording**. In System Settings, enable Pelora under **Privacy & Security → Screen & System Audio Recording**. Return to Pelora and click **Check again**. If macOS offers **Quit & Reopen**, use it. If an earlier build is listed, **Show app** reveals the running copy in Finder so you can add that exact app with the **+** button in Settings. Screen Sharing under General is a separate feature.
+
+The following permissions apply to the sources you select.
 
 | Permission | Why Pelora asks |
 | --- | --- |
-| Screen Recording | Capture the display, window, area, or USB device. |
+| Screen Recording | List displays and windows or select an area. USB capture runs independently. |
 | Accessibility | Read pointer motion, clicks, and shortcut chords so they can be redrawn later. Shortcuts themselves do not need this permission. |
 | Microphone | Record narration as its own track. |
 | Camera | Record the camera as its own picture. |
 | Speech Recognition | Write captions on this Mac. Audio stays on the machine. |
 
-If a permission dialog does not appear, open **System Settings → Privacy & Security** and enable Pelora for Screen Recording and Accessibility, then quit and reopen the app.
+Accessibility is optional. Without it the pointer is embedded in the movie and editable pointer effects are unavailable.
 
 ### Shortcuts
 

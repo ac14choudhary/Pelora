@@ -5,6 +5,7 @@ import CoreVideo
 import Foundation
 import ImageIO
 import PeloraCore
+import ScreenCaptureKit
 
 @main
 struct PeloraHarness {
@@ -689,6 +690,16 @@ struct PeloraHarness {
         model.projectURL = project
         let renderer = PreviewRenderer()
         var results: [[String: Any]] = []
+        let userDenied = NSError(domain: SCStreamErrorDomain, code: SCStreamError.Code.userDeclined.rawValue)
+        let unrelated = NSError(domain: "PeloraHarness", code: userDenied.code)
+        results.append(["feature": "Screen access can recover after stale preflight", "ok":
+            ScreenAccess.denied.shouldQuery(force: true, preflight: false) &&
+            ScreenAccess.ready.shouldQuery(force: false, preflight: false) &&
+            !ScreenAccess.unchecked.shouldQuery(force: false, preflight: false) &&
+            ScreenAccess.discovered(displays: 1) == .ready])
+        results.append(["feature": "Source failures are distinct from permission denials", "ok":
+            ScreenAccess.failure(userDenied) == .denied && ScreenAccess.failure(unrelated) != .denied &&
+            ScreenAccess.discovered(displays: 0) != .ready && ScreenAccess.discovered(displays: 0) != .denied])
         var sampled = true
         for time in [0, 0.033, 0.067, 1.8, 0.25, document.timeline.outputDuration] {
             model.playhead = time

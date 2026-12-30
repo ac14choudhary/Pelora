@@ -7,3 +7,4 @@ xcuserdata/
 *.moved-aside
 .DS_Store
 *.video-only.mov
+App/Signing.local.xcconfig

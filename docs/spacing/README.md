@@ -52,3 +52,13 @@ The timer uses 14 pt monospaced type with an approximately 17 pt line box. Tabs 
 The bar is 56 pt narrower and 12 pt shorter than the previous panel. Its grip moves it, and the eye hides it. The menu bar brings it back. The new Canvas view shows the nine choices and percentage presets together. Coast and 12% are the proposed defaults. The content fits inside the available frame at its original aspect ratio, so space on one axis can exceed the chosen minimum margin.
 
 The native panel check verified the drag target, moved the test panel, checked its event bounds and restored its position. A two-second synthetic MP4 contained 120 frames. The 30.80-second playback benchmark averaged 59.8 fps in the offscreen preview renderer. A live capture still needs review for control exclusion, hand dragging, comfort of the camera movement and the amount of background visible in real footage.
+
+## v5 · Screen recording access
+
+Ayush reported that Pelora still blocked recording after he granted sharing permission. He did not give a sizing preference. These examples show the new permission flow at 556 × 600 pt.
+
+[Previous launcher](launcher-before-v5.png) · [Recovery and one-time sharing](denied-v5.png) · [Screen sources available](allowed-v5.png)
+
+The launcher keeps a 24 pt inset on either side, leaving 508 pt for the selector or the 76 pt picker help panel. Its 12 pt inner padding leaves 484 pt for the explanation. The 16 pt gap separates it from the input switches. The permission rows are 22 pt high with 4 pt gaps. Labels use 12 pt text and an estimated 15 pt line box. The 42 pt action stays fixed above a 16 pt bottom inset while the content scrolls at 556 × 510 pt.
+
+The annotated native views use 2× backing scale. Arrows measure boxes in points. The test process could enumerate a display. The denied state is simulated to check the recovery controls without changing system permissions. A live user grant for the installed copy still needs confirmation.

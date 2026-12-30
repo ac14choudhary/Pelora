@@ -29,6 +29,10 @@ struct FinishedTake {
 final class CaptureCoordinator {
     private let screen = ScreenCaptureSession()
     private var recorderApp: SCRunningApplication?
+    var onStreamStopped: (() -> Void)? {
+        get { screen.onStreamStopped }
+        set { screen.onStreamStopped = newValue }
+    }
     var canShowOverlays: Bool {
         if case .device = options?.target { return true }
         return screen.canShowOverlays
@@ -44,26 +48,18 @@ final class CaptureCoordinator {
     private var takeDirectory: URL?
     private var options: RecordingOptions?
 
-    func availableDisplays() async throws -> [SCDisplay] {
+    /// Resolve all three lists from the same authorization result.
+    func sources() async throws -> (displays: [SCDisplay], windows: [SCWindow], apps: [SCRunningApplication]) {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        // Save our process while the launcher is still on screen. Some
-        // systems omit it once every Pelora window has been ordered out.
         if let own = content.applications.first(where: { $0.processID == ProcessInfo.processInfo.processIdentifier }) {
             recorderApp = own
         }
-        return content.displays
-    }
-
-    func availableWindows() async throws -> [SCWindow] {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
-        let bundleID = Bundle.main.bundleIdentifier
-        return content.windows.filter { window in
-            window.isOnScreen
-                && window.frame.width > 80
-                && window.frame.height > 80
+        let windows = content.windows.filter { window in
+            window.isOnScreen && window.frame.width > 80 && window.frame.height > 80
                 && window.title?.isEmpty == false
-                && window.owningApplication?.bundleIdentifier != bundleID
+                && window.owningApplication?.bundleIdentifier != Bundle.main.bundleIdentifier
         }
+        return (content.displays, windows, content.applications.filter { !$0.applicationName.isEmpty })
     }
 
     func start(_ options: RecordingOptions, into projectDirectory: URL) async throws {
@@ -97,8 +93,7 @@ final class CaptureCoordinator {
                     systemAudioURL: systemURL,
                     clock: clock,
                     fps: options.fps,
-                    excludeNotifications: options.excludeNotifications,
-                    audioAppBundleIDs: options.audioAppBundleIDs
+                    excludeNotifications: options.excludeNotifications
                 )
                 if !recordsSystemPointer { cursor.start(clock: clock, geometry: screen.geometryBox) }
             }

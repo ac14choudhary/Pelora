@@ -25,7 +25,7 @@ struct RecordSheet: View {
     @State private var excludeNotifications = true
     @State private var showNotes = false
     @State private var audioApp = ""
-    @State private var audioApps: [SCRunningApplication] = []
+    private var audioApps: [SCRunningApplication] { model.audioApps }
     @State private var areaWidth = 1280.0
     @State private var areaHeight = 720.0
     @State private var useTypedArea = false
@@ -33,12 +33,26 @@ struct RecordSheet: View {
     @State private var windowHeight = 800.0
 
     @State private var advanced = false
-    @State private var screen = false
+    private var screen: Bool { model.screenAccess == .ready }
+    private var loading: Bool { model.screenAccess == .checking }
+    private var needsScreen: Bool { mode != .device && !screen }
+    private var usePicker: Bool { needsScreen && (mode == .display || mode == .window) }
+    private var startDisabled: Bool {
+        if mode != .device && loading { return true }
+        if needsScreen && !usePicker { return false }
+        return !canStart
+    }
+    private var primaryTitle: String {
+        if model.isStarting { return "Starting…" }
+        if loading && mode != .device { return "Checking access…" }
+        if usePicker { return mode == .display ? "Choose display & record" : "Choose window & record" }
+        if needsScreen { return requested ? "Open Settings" : "Allow screen recording" }
+        return mode == .area && !useTypedArea ? "Select area" : "Start recording"
+    }
     @State private var pointer = false
     @State private var mic = AVCaptureDevice.authorizationStatus(for: .audio)
     @State private var video = AVCaptureDevice.authorizationStatus(for: .video)
-    @State private var loading = false
-    @State private var requested = false
+    @AppStorage("requestedScreenRecording") private var requested = false
     @State private var picking = false
 
     var body: some View {
@@ -96,30 +110,25 @@ struct RecordSheet: View {
                     .foregroundStyle(PeloraTheme.mute)
                 Spacer()
                 Button {
-                    if !screen {
+                    if usePicker {
+                        Task { await startWithPicker() }
+                    } else if needsScreen {
                         requestScreen()
-                        return
+                    } else {
+                        Task { await start() }
                     }
-                    Task { await start() }
                 } label: {
-                    Label(
-                        model.isStarting
-                            ? "Starting…"
-                            : !screen
-                                ? (requested ? "Open Settings" : "Allow screen recording")
-                                : (mode == .area && !useTypedArea ? "Select area" : "Start recording"),
-                        systemImage: screen ? "record.circle" : "lock.open"
-                    )
+                    Label(primaryTitle, systemImage: needsScreen && !usePicker ? "lock.open" : "record.circle")
                     .font(.system(size: 14, weight: .semibold))
                     .padding(.horizontal, 18).frame(height: 42)
                     .background(
-                        screen && !canStart ? PeloraTheme.mute : PeloraTheme.lagoon,
+                        startDisabled ? PeloraTheme.mute : PeloraTheme.lagoon,
                         in: RoundedRectangle(cornerRadius: 10)
                     )
                     .foregroundStyle(.white)
                 }
                 .buttonStyle(.plain).keyboardShortcut(.defaultAction)
-                .disabled(screen && !canStart)
+                .disabled(startDisabled)
             }.padding(.horizontal, 24).padding(.vertical, 16).background(PeloraTheme.card)
         }
         .disabled(model.isStarting || picking)
@@ -128,6 +137,7 @@ struct RecordSheet: View {
         .background(PeloraTheme.paper)
         .task { await refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard !picking, !model.busy else { return }
             Task { await refresh() }
         }
     }
@@ -172,19 +182,33 @@ struct RecordSheet: View {
                 PeloraMenu(
                     title: "Device", selection: $deviceID, options: devices.map { ($0.uniqueID, $0.localizedName) })
             }
+        } else if loading {
+            HStack {
+                ProgressView().controlSize(.small)
+                Text("Checking screen access…")
+            }.frame(height: 32)
+        } else if !screen {
+            VStack(alignment: .leading, spacing: 6) {
+                if case .unavailable(let message) = model.screenAccess {
+                    Text(message).foregroundStyle(PeloraTheme.clayInk)
+                }
+                if usePicker {
+                    Text("Record once with the macOS picker").font(.system(size: 13, weight: .semibold))
+                    Text(mode == .window
+                         ? "Choose a window below. Recording starts after you confirm it in macOS."
+                         : "Choose a display below. Finish from the Pelora menu bar icon or press ⌃⌥⌘R. The floating bar stays hidden.")
+                } else {
+                    Text("Allow screen recording below to select an area.")
+                }
+            }
+            .font(.system(size: 12)).fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(12).background(PeloraTheme.card, in: RoundedRectangle(cornerRadius: 12))
         } else if mode == .area {
             Text(
                 useTypedArea
                     ? "Fixed area at (40, 40) on the first display."
                     : "Drag a rectangle after clicking Select area. Press Esc to cancel.")
-        } else if !screen {
-            Text("Allow screen recording to see available displays and windows.")
-                .font(.system(size: 13)).foregroundStyle(PeloraTheme.mute).frame(height: 24)
-        } else if loading && model.displays.isEmpty {
-            HStack {
-                ProgressView().controlSize(.small)
-                Text("Finding displays and windows…")
-            }
         } else if mode == .display {
             if model.displays.isEmpty {
                 Button("Refresh displays") { Task { await refresh() } }
@@ -217,7 +241,27 @@ struct RecordSheet: View {
         } else {
             requested = true
             PermissionCenter.requestScreenRecording()
-            Task { await refresh() }
+            Task { await refresh(force: true) }
+        }
+    }
+
+    private func startWithPicker() async {
+        guard !picking, !model.busy else { return }
+        picking = true
+        defer {
+            SCContentSharingPicker.shared.isActive = false
+            picking = false
+        }
+        model.lastError = nil
+        do {
+            guard let filter = try await SystemSharePicker().choose(window: mode == .window) else { return }
+            var chosen = options(target: .shared(filter))
+            // A scoped grant cannot be used to enumerate other applications.
+            chosen.audioAppBundleIDs = []
+            if filter.style == .display { model.showNotes = false }
+            await model.startRecording(chosen)
+        } catch {
+            model.lastError = "Couldn’t open the macOS picker. \(error.localizedDescription)"
         }
     }
 
@@ -244,8 +288,25 @@ struct RecordSheet: View {
     private var permissions: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("Permissions").font(.system(size: 13, weight: .semibold)).frame(height: 18)
-            access("Screen recording · Required", screen, requested ? "Open Settings" : "Allow") { requestScreen() }
             if mode != .device {
+                HStack(spacing: 12) {
+                    access("Screen & System Audio Recording", screen, requested ? "Open Settings" : "Allow") { requestScreen() }
+                    if !screen {
+                        Button("Check again") {
+                            requested = true
+                            Task { await refresh(force: true) }
+                        }
+                            .buttonStyle(.link).font(PeloraTheme.label).disabled(loading)
+                    }
+                }
+                if !screen && !loading && (requested || model.screenAccess == .denied) {
+                    HStack(spacing: 8) {
+                        Text("Enable Pelora under Screen & System Audio Recording, then check again. If macOS asks, quit and reopen this copy.")
+                            .font(PeloraTheme.label).fixedSize(horizontal: false, vertical: true)
+                        Button("Show app") { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
+                            .buttonStyle(.link).font(PeloraTheme.label)
+                    }.padding(.bottom, 4)
+                }
                 access("Accessibility · Editable pointer and clicks", pointer, "Open Settings") {
                     PermissionCenter.requestAccessibility()
                     settings("Accessibility")
@@ -275,9 +336,6 @@ struct RecordSheet: View {
                     }
                 }
             }
-            if requested && !screen {
-                Text("Enable Pelora in System Settings, then quit and reopen it if prompted.").font(PeloraTheme.label)
-            }
         }
     }
 
@@ -289,7 +347,7 @@ struct RecordSheet: View {
                 PeloraStepper(title: "Height", value: $areaHeight, range: 240...2160, step: 20)
             }
         }
-        if mode == .window {
+        if mode == .window && screen {
             PeloraStepper(title: "Width", value: $windowWidth, range: 480...3840, step: 20)
             PeloraStepper(title: "Height", value: $windowHeight, range: 320...2160, step: 20)
             Button("Resize the chosen window") {
@@ -305,7 +363,7 @@ struct RecordSheet: View {
             )
             PeloraToggle(title: "Stereo microphone", isOn: $stereo)
         }
-        if systemAudio, !audioApps.isEmpty {
+        if screen, systemAudio, !audioApps.isEmpty {
             PeloraMenu(
                 title: "Sound from",
                 selection: $audioApp,
@@ -326,20 +384,26 @@ struct RecordSheet: View {
                 options: [(720, "720p"), (1080, "1080p"), (2160, "4K")]
             )
         }
-        PeloraToggle(title: "Show floating controls", isOn: $model.showRecordingControls)
-        if !model.showRecordingControls {
+        if !usePicker || mode == .window {
+            PeloraToggle(title: "Show floating controls", isOn: $model.showRecordingControls)
+        }
+        if !model.showRecordingControls && !(usePicker && mode == .display) {
             Text("Use Pelora in the menu bar to pause, finish or bring back the controls.")
                 .font(PeloraTheme.label).foregroundStyle(PeloraTheme.mute).fixedSize(horizontal: false, vertical: true)
         }
         PeloraToggle(title: "Hide desktop icons", isOn: $hideDesktop)
-        PeloraToggle(title: "Leave notifications out", isOn: $excludeNotifications)
-        PeloraToggle(title: "Show talking points", isOn: $showNotes)
+        if !usePicker {
+            PeloraToggle(title: "Leave notifications out", isOn: $excludeNotifications)
+        }
+        if !usePicker || mode == .window {
+            PeloraToggle(title: "Show talking points", isOn: $showNotes)
+        }
         PeloraStepperInt(title: "Countdown", value: $countdown, range: 0...5)
 
     }
 
-    private func refresh() async {
-        screen = PermissionCenter.screenRecordingGranted()
+    private func refresh(force: Bool = false) async {
+        guard !picking && !model.busy else { return }
         pointer = PermissionCenter.accessibilityGranted()
         mic = AVCaptureDevice.authorizationStatus(for: .audio)
         video = AVCaptureDevice.authorizationStatus(for: .video)
@@ -351,21 +415,18 @@ struct RecordSheet: View {
             microphoneID = microphones.first?.uniqueID ?? ""
         }
         if !cameras.contains(where: { $0.uniqueID == cameraID }) { cameraID = cameras.first?.uniqueID ?? "" }
-        guard screen, !model.busy else { return }
-        loading = true
-        defer { loading = false }
-        await model.refreshSources()
+        await model.refreshSources(force: force || requested)
+        guard !Task.isCancelled, !loading else { return }
         if !model.displays.contains(where: { $0.displayID == displayID }) {
             displayID = model.displays.first?.displayID ?? 0
         }
         if !model.windows.contains(where: { $0.windowID == windowID }) { windowID = model.windows.first?.windowID ?? 0 }
-        if let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) {
-            audioApps = content.applications.filter { !$0.applicationName.isEmpty }
-        }
+        if !audioApps.contains(where: { $0.bundleIdentifier == audioApp }) { audioApp = "" }
     }
 
     private var canStart: Bool {
         if microphone && mic != .authorized || camera && video != .authorized { return false }
+        if usePicker { return true }
         switch mode {
         case .display:
             return model.displays.contains { $0.displayID == displayID }

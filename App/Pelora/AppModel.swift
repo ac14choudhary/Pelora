@@ -15,6 +15,10 @@ final class AppModel {
 
     init(persistsPreferences: Bool = true) {
         self.persistsPreferences = persistsPreferences
+        capture.onStreamStopped = { [weak self] in
+            guard let self, self.isRecording, !self.isStopping else { return }
+            Task { await self.finishRecording() }
+        }
     }
 
     var document = ProjectDocument(name: "Untitled film")
@@ -44,6 +48,9 @@ final class AppModel {
     var isExporting = false
     var showRecorder = false
     var showExporter = false
+    var screenAccess = ScreenAccess.unchecked
+    var audioApps: [SCRunningApplication] = []
+    @ObservationIgnored private var sourceRevision = 0
     var displays: [SCDisplay] = []
     var windows: [SCWindow] = []
     var lastError: String?
@@ -124,7 +131,6 @@ final class AppModel {
         applyLastLookIfEmpty()
         loadRecents()
         recoverInterruptedTakes()
-        Task { await refreshSources() }
     }
 
     var finish: FilmFinish {
@@ -162,12 +168,28 @@ final class AppModel {
         statusMessage = "Flagged \(String(format: "%.1f", capture.elapsed))s."
     }
 
-    func refreshSources() async {
+    func refreshSources(force: Bool) async {
+        guard !busy else { return }
+        sourceRevision += 1
+        let revision = sourceRevision
+        guard screenAccess.shouldQuery(force: force, preflight: PermissionCenter.screenAccessHint()) else {
+            screenAccess = .unchecked
+            return
+        }
+        screenAccess = .checking
         do {
-            displays = try await capture.availableDisplays()
-            windows = try await capture.availableWindows()
+            let sources = try await capture.sources()
+            guard revision == sourceRevision else { return }
+            displays = sources.displays
+            windows = sources.windows
+            audioApps = sources.apps
+            screenAccess = .discovered(displays: displays.count)
         } catch {
-            lastError = "Pelora needs Screen Recording permission to list displays and windows."
+            guard revision == sourceRevision else { return }
+            displays = []
+            windows = []
+            audioApps = []
+            screenAccess = .failure(error)
         }
     }
 
@@ -189,12 +211,8 @@ final class AppModel {
         guard !busy else { return }
         isStarting = true
         defer { isStarting = false }
-        if !PermissionCenter.screenRecordingGranted() {
-            PermissionCenter.requestScreenRecording()
-            showRecorder = false
-            statusMessage = "Allow Screen Recording, then start the take again."
-            return
-        }
+        // The stream itself validates the grant. A Core Graphics preflight
+        // cannot validate a one-time macOS picker selection or a USB device.
         if !PermissionCenter.accessibilityGranted() {
             statusMessage = "Recording without cursor effects."
         }
@@ -238,8 +256,13 @@ final class AppModel {
         } catch {
             returnToWindow()
             setRecordingBarVisible(false)
-            lastError = error.localizedDescription
-            statusMessage = error.localizedDescription
+            if ScreenAccess.failure(error) == .denied {
+                screenAccess = .denied
+                lastError = "macOS declined this capture. Check access or choose a source with the macOS picker."
+            } else {
+                lastError = error.localizedDescription
+            }
+            statusMessage = lastError ?? error.localizedDescription
         }
     }
 
@@ -315,6 +338,11 @@ final class AppModel {
     func restartRecording() async {
         guard !isStopping, isRecording, let options = lastRecordingOptions else { return }
         await discardRecording()
+        if case .shared = options.target {
+            // A new take needs a new selection from the system picker.
+            presentRecorder()
+            return
+        }
         await startRecording(options)
     }
 

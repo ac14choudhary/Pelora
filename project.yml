@@ -10,7 +10,6 @@ settings:
     SWIFT_STRICT_CONCURRENCY: complete
     MACOSX_DEPLOYMENT_TARGET: "14.0"
     ENABLE_HARDENED_RUNTIME: YES
-    CODE_SIGN_IDENTITY: "-"
     CODE_SIGN_STYLE: Manual
 packages:
   PeloraCore:
@@ -19,6 +18,9 @@ targets:
   Pelora:
     type: application
     platform: macOS
+    configFiles:
+      Debug: App/Signing.xcconfig
+      Release: App/Signing.xcconfig
     sources:
       - path: App/Pelora
       - path: App/Assets.xcassets

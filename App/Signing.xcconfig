@@ -1,0 +1,4 @@
+// A checkout can build without a developer account. Set up local signing with
+// Tools/configure-signing.sh to keep the same identity between builds.
+CODE_SIGN_IDENTITY = -
+#include? "Signing.local.xcconfig"

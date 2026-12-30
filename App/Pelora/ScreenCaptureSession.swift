@@ -5,6 +5,7 @@ import PeloraCore
 import ScreenCaptureKit
 
 enum CaptureTarget: Equatable {
+    case shared(SCContentFilter)
     case display(CGDirectDisplayID)
     case window(CGWindowID)
     case area(displayID: CGDirectDisplayID, rect: CGRect)
@@ -47,7 +48,8 @@ final class ScreenCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private let queue = DispatchQueue(label: "pelora.screen")
     private(set) var canShowOverlays = false
     private var followsWindow = false
-    private var stream: SCStream?
+    @MainActor var onStreamStopped: (() -> Void)?
+    @MainActor private var stream: SCStream?
     private var writer: MovieWriter?
     private var clock: RecordingClock?
     let geometryBox = CaptureGeometryBox()
@@ -62,64 +64,80 @@ final class ScreenCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
         systemAudioURL: URL?,
         clock: RecordingClock,
         fps: Int,
-        excludeNotifications: Bool = true,
-        audioAppBundleIDs: [String] = []
+        excludeNotifications: Bool = true
     ) async throws {
         self.clock = clock
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         let filter: SCContentFilter
         var sourceRect: CGRect?
         var pointSize = CGSize(width: 1920, height: 1080)
         var origin = CGPoint.zero
 
-        let hiddenBundles: Set<String> = excludeNotifications
-            ? ["com.apple.notificationcenterui", "com.apple.UserNotificationCenter", "com.apple.controlcenter"]
-            : []
-        // The controls and speaker notes are created after the stream starts.
-        // Exclude the process so the filter covers future windows as well.
-        let pid = ProcessInfo.processInfo.processIdentifier
-        var excludedApps = content.applications.filter {
-            $0.processID == pid || $0.bundleIdentifier == Bundle.main.bundleIdentifier ||
-                hiddenBundles.contains($0.bundleIdentifier)
-        }
-        if let recorderApp, recorderApp.processID == pid, !excludedApps.contains(where: { $0.processID == pid }) {
-            excludedApps.append(recorderApp)
-        }
-        canShowOverlays = excludedApps.contains { $0.processID == pid }
-        _ = audioAppBundleIDs
-
         followsWindow = false
-        switch target {
-        case .display(let id):
-            guard let display = content.displays.first(where: { $0.displayID == id }) else {
-                throw RecorderError.noDisplay
+        canShowOverlays = false
+        if case .shared(let selection) = target {
+            // Do not enumerate unselected windows or reconstruct this grant.
+            filter = selection
+            followsWindow = selection.style == .window
+            canShowOverlays = followsWindow
+            pointSize = selection.contentRect.size
+            origin = selection.contentRect.origin
+            if #available(macOS 15.2, *) {
+                if followsWindow, let window = selection.includedWindows.first {
+                    origin = window.frame.origin
+                } else if let display = selection.includedDisplays.first {
+                    origin = display.frame.origin
+                }
             }
-            filter = SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: [])
-            pointSize = CGSize(width: display.width, height: display.height)
-            origin = display.frame.origin
-        case .window(let id):
-            followsWindow = true
-            guard let window = content.windows.first(where: { $0.windowID == id && $0.isOnScreen && $0.owningApplication?.processID != pid }) else {
-                throw RecorderError.noDisplay
+            guard pointSize.width > 1, pointSize.height > 1 else { throw RecorderError.noDisplay }
+        } else {
+            let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+            let hiddenBundles: Set<String> = excludeNotifications
+                ? ["com.apple.notificationcenterui", "com.apple.UserNotificationCenter", "com.apple.controlcenter"]
+                : []
+            // The controls and speaker notes are created after the stream starts.
+            // Exclude the process so the filter covers future windows as well.
+            let pid = ProcessInfo.processInfo.processIdentifier
+            var excludedApps = content.applications.filter {
+                $0.processID == pid || $0.bundleIdentifier == Bundle.main.bundleIdentifier ||
+                    hiddenBundles.contains($0.bundleIdentifier)
             }
-            canShowOverlays = true
-            filter = SCContentFilter(desktopIndependentWindow: window)
-            pointSize = window.frame.size
-            origin = window.frame.origin
-        case .area(let displayID, let rect):
-            guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
-                throw RecorderError.noDisplay
+            if let recorderApp, recorderApp.processID == pid, !excludedApps.contains(where: { $0.processID == pid }) {
+                excludedApps.append(recorderApp)
             }
-            filter = SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: [])
-            sourceRect = rect
-            pointSize = rect.size
-            let mapped = CaptureMapping.globalOrigin(
-                displayOrigin: Vec2(x: display.frame.origin.x, y: display.frame.origin.y),
-                localRect: Rect2(x: rect.origin.x, y: rect.origin.y, width: rect.width, height: rect.height)
-            )
-            origin = CGPoint(x: mapped.x, y: mapped.y)
-        case .device:
-            throw RecorderError.deviceUnavailable
+            canShowOverlays = excludedApps.contains { $0.processID == pid }
+
+            switch target {
+            case .display(let id):
+                guard let display = content.displays.first(where: { $0.displayID == id }) else {
+                    throw RecorderError.noDisplay
+                }
+                filter = SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: [])
+                pointSize = CGSize(width: display.width, height: display.height)
+                origin = display.frame.origin
+            case .window(let id):
+                followsWindow = true
+                guard let window = content.windows.first(where: { $0.windowID == id && $0.isOnScreen && $0.owningApplication?.processID != pid }) else {
+                    throw RecorderError.noDisplay
+                }
+                canShowOverlays = true
+                filter = SCContentFilter(desktopIndependentWindow: window)
+                pointSize = window.frame.size
+                origin = window.frame.origin
+            case .area(let displayID, let rect):
+                guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
+                    throw RecorderError.noDisplay
+                }
+                filter = SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: [])
+                sourceRect = rect
+                pointSize = rect.size
+                let mapped = CaptureMapping.globalOrigin(
+                    displayOrigin: Vec2(x: display.frame.origin.x, y: display.frame.origin.y),
+                    localRect: Rect2(x: rect.origin.x, y: rect.origin.y, width: rect.width, height: rect.height)
+                )
+                origin = CGPoint(x: mapped.x, y: mapped.y)
+            case .device, .shared:
+                throw RecorderError.deviceUnavailable
+            }
         }
 
         let scale = max(CGFloat(filter.pointPixelScale), 1)
@@ -160,14 +178,27 @@ final class ScreenCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
         try await stream.startCapture()
     }
 
+    @MainActor
     func stop() async {
-        try? await stream?.stopCapture()
+        let active = stream
         stream = nil
+        try? await active?.stopCapture()
         await writer?.finish(at: clock?.now() ?? 0)
     }
 
     var recordedDuration: Double {
         writer?.duration ?? 0
+    }
+
+    // macOS can end a shared take from Control Center. Finalize it just like
+    // Finish, ignoring callbacks from streams we already stopped or replaced.
+    func stream(_ stream: SCStream, didStopWithError error: Error) {
+        let ended = ObjectIdentifier(stream)
+        Task { @MainActor in
+            guard let active = self.stream, ObjectIdentifier(active) == ended else { return }
+            self.stream = nil
+            self.onStreamStopped?()
+        }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
