@@ -63,7 +63,7 @@ enum FrameComposer {
         if finish.transparentBackdrop && document.export.format == .prores && document.export.proresProfile.keepsAlpha {
             context.clear(CGRect(origin: .zero, size: canvas))
         } else {
-            drawBackground(document.style.background, image: backgroundImage, blur: finish.backgroundBlur, in: context, size: canvas)
+            drawBackground(document.style.background, time: outputTime, image: backgroundImage, blur: finish.backgroundBlur, in: context, size: canvas)
         }
 
         let crop = CropMath.clamped(finish.crop)
@@ -303,36 +303,30 @@ enum FrameComposer {
         return context.makeImage()
     }
 
-    private static func drawBackground(_ style: BackgroundStyle, image backgroundImage: CGImage?, blur: Double, in context: CGContext, size: CGSize) {
-        let drawn: CGImage?
+    private static func drawBackground(_ style: BackgroundStyle, time: Double, image backgroundImage: CGImage?, blur: Double, in context: CGContext, size: CGSize) {
         switch style.kind {
         case .solid:
             context.setFillColor(style.solid.cgColor)
             context.fill(CGRect(origin: .zero, size: size))
-            drawn = blur > 0.02 ? context.makeImage() : nil
         case .gradient:
             let colors = [style.gradientStart.cgColor, style.gradientEnd.cgColor] as CFArray
             if let gradient = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: colors, locations: [0, 1]) {
                 context.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: size.width, y: size.height), options: [])
             }
-            drawn = blur > 0.02 ? context.makeImage() : nil
-        case .image:
-            if let backgroundImage {
+        case .image, .generated, .motion:
+            if style.kind == .image, let backgroundImage {
                 let factor = max(size.width / CGFloat(backgroundImage.width), size.height / CGFloat(backgroundImage.height))
                 let w = CGFloat(backgroundImage.width) * factor
                 let h = CGFloat(backgroundImage.height) * factor
                 context.draw(backgroundImage, in: CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2, width: w, height: h))
-                drawn = blur > 0.02 ? context.makeImage() : nil
-                break
-            }
-            fallthrough
-        case .generated:
-            if let image = wallpapers.get(id: style.generatedID, width: Int(size.width), height: Int(size.height)) {
+            } else if style.kind == .motion,
+                      LabBackgroundRenderer.shared?.draw(style.motion ?? MotionBackground(), at: time, into: context) == true {
+                // Metal wrote directly into the fresh RGBA context.
+            } else if let image = wallpapers.get(id: style.generatedID, width: Int(size.width), height: Int(size.height)) {
                 context.draw(image, in: CGRect(origin: .zero, size: size))
             }
-            drawn = blur > 0.02 ? context.makeImage() : nil
         }
-        if blur > 0.02, let drawn, let softened = blurred(drawn, radius: 2 + blur * 18) {
+        if blur > 0.02, let drawn = context.makeImage(), let softened = blurred(drawn, radius: 2 + blur * 18) {
             context.draw(softened, in: CGRect(origin: .zero, size: size))
         }
     }

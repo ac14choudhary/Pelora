@@ -56,6 +56,7 @@ public enum BackgroundKind: String, Codable, Sendable, CaseIterable {
     case solid
     case gradient
     case generated
+    case motion
     case image
 }
 
@@ -66,6 +67,8 @@ public struct BackgroundStyle: Equatable, Sendable, Codable {
     public var gradientEnd: RGBAColor
     public var generatedID: String
     public var imageFile: String?
+    // Optional so projects and saved looks from before Motion still decode.
+    public var motion: MotionBackground?
 
     public init(
         kind: BackgroundKind = .generated,
@@ -73,7 +76,8 @@ public struct BackgroundStyle: Equatable, Sendable, Codable {
         gradientStart: RGBAColor = RGBAColor(r: 0.93, g: 0.90, b: 0.84),
         gradientEnd: RGBAColor = RGBAColor(r: 0.78, g: 0.86, b: 0.84),
         generatedID: String = "coast",
-        imageFile: String? = nil
+        imageFile: String? = nil,
+        motion: MotionBackground? = nil
     ) {
         self.kind = kind
         self.solid = solid
@@ -81,6 +85,7 @@ public struct BackgroundStyle: Equatable, Sendable, Codable {
         self.gradientEnd = gradientEnd
         self.generatedID = generatedID
         self.imageFile = imageFile
+        self.motion = motion
     }
 }
 

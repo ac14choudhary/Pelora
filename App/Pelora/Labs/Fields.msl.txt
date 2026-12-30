@@ -1,0 +1,147 @@
+// Metal port of Profile 6f23a21, lib/dither/ambient.ts, lib/symbolWave/wave.ts
+// and public/playground/ascii-study-fields.js. Cell positions never depend on time.
+#include <metal_stdlib>
+using namespace metal;
+
+float lattice(int2 p, uint seed) {
+    uint x = uint(p.x) * 374761393u, y = uint(p.y) * 668265263u;
+    uint h = seed == 0 ? x + y : x ^ y ^ (seed * 19990303u);
+    uint m = (h ^ (h >> 13)) * 1274126177u;
+    return float(m ^ (m >> 16)) / 4294967295.0;
+}
+
+float field(float2 p, uint seed = 0) {
+    int2 i = int2(floor(p));
+    float2 f = fract(p);
+    float2 u = seed == 0 ? f*f*(3 - 2*f) : f*f*f*(f*(6*f - 15) + 10);
+    return mix(mix(lattice(i, seed), lattice(i + int2(1, 0), seed), u.x),
+               mix(lattice(i + int2(0, 1), seed), lattice(i + 1, seed), u.x), u.y);
+}
+
+float2 rotatePoint(float2 p, float a) {
+    return p * cos(a) + float2(-p.y, p.x) * sin(a);
+}
+
+float flowMask(float2 p, float t, int mode) {
+    t *= 0.66;
+    float ox = t * .67 + sin(t * .89) * .57;
+    float oy = t * .33 - cos(t * 1.23) * .48;
+    float2 q;
+    if (mode == 2) {
+        float2 u = float2(.39 + .18 * sin(t * .72), .56 + .22 * cos(t * .56));
+        float2 v = float2(.95 + .17 * cos(t * .81), .36 + .14 * sin(t * .62));
+        float2 a = p - u, b = p - v;
+        float twist = (1.4 + .65 * sin(t * 1.1)) / (1 + 14 * dot(a,a)) - 1.6 / (1 + 14 * dot(b,b));
+        q = (rotatePoint(a, twist) + u) * 2.55 + float2(ox * .72 - 6.2, 2.8 - oy * .84);
+    } else if (mode == 1) {
+        float2 r = rotatePoint(p, -sin(t * .43) * .92 - .32);
+        float bend = field(r * float2(1.85, 1.7) + float2(-ox * .45, oy * .8), 21);
+        q = r * float2(1.3, 4.5) + float2(ox, bend * 2.7 - oy + 1.8);
+    } else {
+        float2 r = p * 2.1 + float2(ox, -oy);
+        float wx = field(r * .84 + float2(-t * .38, 4.8), 71);
+        float wy = field(r * .85 + float2(3.2, t * .27), 59);
+        q = r + (float2(wx, wy) - .5) * 1.65;
+    }
+    float density = field(q, 34) * .78 + field(q * 2.03 + float2(3.2, -5.1), 7) * .22;
+    return .06 + .90 * smoothstep(.20, .81, density);
+}
+
+// Orchid press, Tidal blue and Citrus print from Dithering Lab.
+constant uint palette[] = {
+    0x181327, 0x43325f, 0x92539b, 0xe275a1, 0xffaf80, 0xfff2c6,
+    0x0d1726, 0x20375e, 0x375cac, 0x4199b7, 0x9ad2d0, 0xeceacc,
+    0x211137, 0x6541ab, 0xd75b68, 0xf9a250, 0xf3e68c, 0xfcf3d5
+};
+constant int bayer[] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
+
+float3 rgb(uint hex) {
+    return float3(hex >> 16, (hex >> 8) & 255, hex & 255) / 255.0;
+}
+
+float3 dither(float2 pixel, float2 size, float time, int mode) {
+    float pitch = max(1.0, min(size.x, size.y) / 154.0);
+    int2 cell = int2(pixel / pitch);
+    float value = 5 * flowMask((float2(cell) + .5) * pitch / size.y, time, mode);
+    float threshold = (bayer[(cell.x & 3) + 4 * (cell.y & 3)] + .5) / 16.0;
+    int i = mode * 6 + int(value);
+    float ink = smoothstep(threshold - .09, threshold + .09, fract(value));
+    return mix(rgb(palette[i]), rgb(palette[i + 1]), ink);
+}
+
+float diffusion(float2 p, float t) {
+    float phase = 4.8 + t * .32 + lattice(int2(0, 97), 0) * 9;
+    float2 a = float2(.66 * sin(phase * .73), .75 * cos(phase * .61));
+    float2 b = float2(.72 * cos(phase * .84 + 1.7), .73 * sin(phase * .47 - 2));
+    float2 u = (p - a) / float2(.51, .66), v = (p - b) / float2(.57, .37);
+    return .73 * exp(-dot(u,u)) + .57 * exp(-dot(v,v));
+}
+
+float wave(float x) { return .5 + .5 * sin(x); }
+
+float ribbons(float2 p, float t) {
+    t = 8.4 + t * .55;
+    float travel = .59 * t + 1.25 * (field(float2(53, 3.6 + .23 * t)) - .5);
+    float adv = .115 * t;
+    float along = .81 * p.x + .59 * p.y, across = .81 * p.y - .59 * p.x;
+    float bend = field(float2(1.08 * across + 9.5 - adv, .72 * along + 21.5 + .48 * adv));
+    float density = field(float2(.72 * along + 31.2 - .72 * adv, .92 * across + 7.4 + .51 * adv));
+    float phase = 3.95 * along + 3.65 * (bend - .5) - travel + (lattice(int2(0, 83), 0) - .5) * 2;
+    float ribbon = pow(wave(phase), 1.4 + 2.3 * density), haze = wave(.62 * phase + .73 * across + .9);
+    return (.25 + .49 * density) * ribbon + .16 * haze * haze;
+}
+
+float3 symbolColour(float2 p, float grain) {
+    float v = wave(dot(p, float2(.02,.025))) * .5 + wave(dot(p, float2(.013,-.017)) + 2.7) * .3
+              + wave(dot(p, float2(.035,.009)) + 5.3) * .2;
+    float3 a = rgb(0x5b8cff), b = rgb(0xffa040);
+    float3 stops[5] = {mix(a, float3(1), .4), a, mix(a, b, .12), mix(b, float3(1), .2), b};
+    float scaled = 4 * mix(v, grain, .35);
+    int index = min(3, int(scaled));
+    return mix(stops[index], stops[index + 1], fract(scaled));
+}
+
+float3 asciiField(float2 pixel, float2 size, float time, int mode, texture2d<float> atlas) {
+    float h = max(8.0, min(size.x, size.y) / 41.0);
+    float2 spacing = float2(mode == 5 ? .95 : .73, 1.0) * h;
+    float2 grid = pixel / spacing;
+    int2 cell = int2(grid);
+    float2 uv = (floor(grid) + .5) * spacing / size;
+    float grain = lattice(cell, 93);
+    float3 bg, ink;
+    int glyph;
+    float alpha;
+    if (mode == 5) {
+        // Spread the bands to the edges so they are visible behind the inset video.
+        float2 p = uv * float2(1280, 720);
+        float a = .5 + .415 * sin(p.x * .0045 + time * .55);
+        float b = .5 + .365 * sin(p.x * .007 - time * .4 + 1.8);
+        float d = min(abs(uv.y - a), abs(uv.y - b));
+        alpha = .18 + .82 * (.5 + .5 * cos(M_PI_F * min(1.0, d / .23)));
+        bg = rgb(0x121212);
+        ink = symbolColour(p, grain);
+        glyph = 10 + int(lattice(cell, 72) * (atlas.get_width() / 32 - 10));
+    } else {
+        float2 p = (uv - .5) * 2;
+        float value = mode == 3 ? diffusion(p, time) : ribbons(p * 1.4, time);
+        float level = saturate(value * 1.6 + grain * .23);
+        glyph = min(9, int(level * 10));
+        alpha = .23 + .77 * smoothstep(.06, .8, level);
+        bg = mode == 3 ? rgb(0xf3efe5) : rgb(0x06292f);
+        ink = mode == 3 ? rgb(0x1d2332) : mix(rgb(0x35b2b4), rgb(0xc4ffd8), level);
+    }
+    constexpr sampler linearSampler(coord::pixel, filter::linear, address::clamp_to_edge);
+    float2 address = float2(glyph * 32, 0) + fract(grid) * float2(32, 44);
+    return mix(bg, ink, atlas.sample(linearSampler, address).r * alpha);
+}
+
+kernel void drawField(texture2d<float, access::write> result [[texture(0)]],
+                      texture2d<float> atlas [[texture(1)]],
+                      constant float4 &params [[buffer(0)]],
+                      uint2 gid [[thread_position_in_grid]]) {
+    float2 pixel = float2(gid) + .5;
+    int mode = int(params.w);
+    float3 colour = mode < 3 ? dither(pixel, params.xy, params.z, mode)
+                            : asciiField(pixel, params.xy, params.z, mode, atlas);
+    result.write(float4(colour, 1), gid);
+}

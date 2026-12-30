@@ -130,6 +130,7 @@ struct PeloraHarness {
         }
 
         var extras = try await extraChecks(document: reloaded, project: project, root: root)
+        extras.append(contentsOf: try await backgroundChecks(document: reloaded, project: project, root: root))
         extras.append(contentsOf: await previewChecks(document: reloaded, project: project))
         results.append(contentsOf: extras)
         failed += extras.filter { ($0["ok"] as? Bool) != true }.count
@@ -139,6 +140,63 @@ struct PeloraHarness {
             "exports": results
         ]
     }
+
+    static func backgroundChecks(document: ProjectDocument, project: URL, root: URL) async throws -> [[String: Any]] {
+        var checks: [[String: Any]] = []
+        guard let renderer = LabBackgroundRenderer.shared else { throw HarnessError("Metal backgrounds unavailable") }
+        for preset in MotionPreset.allCases {
+            let sizes = preset.family == .meadow ? [(640, 360), (360, 640), (400, 400)] : [(640, 360)]
+            for (w, h) in sizes {
+                guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                              space: CGColorSpaceCreateDeviceRGB(),
+                                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+                    throw HarnessError("could not allocate background surface")
+                }
+                func pixels(_ time: Double, speed: Double = 1) throws -> Data {
+                    let motion = MotionBackground(preset: preset, speed: speed)
+                    guard renderer.draw(motion, at: time, into: context), let bytes = context.data else {
+                        throw HarnessError("could not draw \(preset)")
+                    }
+                    return Data(bytes: bytes, count: w * h * 4)
+                }
+                let start = try pixels(0), later = try pixels(1)
+                let replay = try pixels(0), stopped = try pixels(1, speed: 0), twice = try pixels(0.5, speed: 2)
+                checks.append(["feature": "\(preset) \(w)×\(h) motion, seek and speed",
+                               "ok": start != later && start == replay && start == stopped && later == twice])
+            }
+        }
+
+        for preset in [MotionPreset.drift, .ribbons, .daisies] {
+            var film = document
+            film.style = StageStyle()
+            film.style.background = BackgroundStyle(kind: .motion, motion: MotionBackground(preset: preset))
+            film.export.format = .mp4
+            film.export.fps = 60
+            film.export.longEdge = 640
+            let url = root.appendingPathComponent("motion-\(preset.rawValue).mp4")
+            try await ExportService.export(document: film, projectDirectory: project, to: url) { _ in }
+            var check = try await inspect(url: url, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 60)
+            let frames = try sampleFrames(asset: AVURLAsset(url: url), times: [0, 1], exact: true)
+            // Only inspect the outside of the canvas. Pointer and zoom motion must not count.
+            guard frames.count == 2 else { throw HarnessError("motion export missing a frame") }
+            let first = rgba(frames[0]), second = rgba(frames[1])
+            var changed = 0
+            for y in 0..<360 {
+                for x in 0..<640 where x < 48 || x >= 592 || y < 30 || y >= 330 {
+                    let i = (y * 640 + x) * 4
+                    if abs(Int(first[i+1]) - Int(second[i+1])) > 18 { changed += 1 }
+                }
+            }
+            check["changedMarginPixels"] = changed
+            if changed < 300 {
+                check["ok"] = false
+                check["reasons"] = ["background did not move in the encoded film"]
+            }
+            checks.append(check)
+        }
+        return checks
+    }
+
 
     static func extraChecks(document: ProjectDocument, project: URL, root: URL) async throws -> [[String: Any]] {
         var results: [[String: Any]] = []

@@ -72,3 +72,20 @@ Ayush reported that System Settings kept the Pelora switch on while the recorder
 The revised two-line explanation tells users how to replace the old entry and locate the current copy. It uses a 12 pt label and approximately 15 pt line boxes inside the 508 pt content column. The 24 pt shared inset, 22 pt permission row and 4 pt gaps are unchanged. At 510 pt high, the instructions scroll while the 42 pt recording action stays visible. Arrows on these 2× native renders indicate layout boxes in points.
 
 The denial state was simulated for sizing. Review whether the short instructions make it clear that the existing entry can refer to an older build.
+
+## v7 · Motion backgrounds
+
+Ayush said the current backgrounds felt static and asked for the Dither, ASCII and Meadow animations from the design system’s Labs. He previously asked for more visible framing and clearer right-hand controls. He has not reviewed these sizes yet.
+
+[Earlier gallery](canvas-v4.png) · [Dither, 1260 × 760](dither-v7.png) · [ASCII, 980 × 640](ascii-v7.png) · [Meadow, 980 × 640](meadow-v7.png)
+
+The native SwiftUI examples use a two-second test film at 12% margin. The guides mark point measurements at 2× backing scale. The sidebar and card each have 12 pt side insets. The five background types have a 42 pt target with a 15 pt icon box, a 4 pt gap and an 11 pt label. The 36 pt family selector has a 4 pt inset around 28 pt buttons. Its labels use 14 pt medium type. The new family selector spans the same width as the previews below it.
+
+| Window | Sidebar | Card | Usable | Each preview |
+| --- | ---: | ---: | ---: | ---: |
+| 1260 × 760 | 316 | 292 | 268 | about 85 × 50 |
+| 980 × 640 | 288 | 264 | 240 | 76 × 50 |
+
+The previews have 6 pt between them. A 4 pt gap separates each image from its 11 pt label in an approximately 14 pt line box. The speed, margin and blur rows each use 43 pt with 8 pt between rows. A test at 276 pt sidebar width exposed a clipped Gradient label. Its type can now shrink by up to 10% to fit. At the supported compact window size the margin presets and blur control remain visible.
+
+The media checks compared only the borders in two frames from each 60 fps MP4. Drift, Ribbons and Daisies all moved outside the recording. Each preset also passed the seek, double-speed and still-frame checks.

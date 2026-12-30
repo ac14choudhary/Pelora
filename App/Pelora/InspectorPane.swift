@@ -129,25 +129,43 @@ struct InspectorPane: View {
         }
     }
 
+    private func backgroundType(_ kind: BackgroundKind, _ title: String, _ icon: String) -> some View {
+        let active = model.document.style.background.kind == kind
+        return Button {
+            guard !active else { return }
+            if kind == .image && model.document.style.background.imageFile == nil {
+                model.chooseBackgroundImage()
+            } else {
+                model.checkpoint()
+                model.document.style.background.kind = kind
+            }
+        } label: {
+            VStack(spacing: 4) {
+                Image(systemName: icon).font(.system(size: 13, weight: .medium)).frame(height: 15)
+                Text(title).font(.system(size: 11, weight: .medium)).lineLimit(1).minimumScaleFactor(0.9)
+            }
+            .frame(maxWidth: .infinity).frame(height: 42)
+            .foregroundStyle(active ? .white : PeloraTheme.ink)
+            .background(active ? PeloraTheme.lagoon : PeloraTheme.paper, in: RoundedRectangle(cornerRadius: 7))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(title + " background")
+        .accessibilityAddTraits(active ? .isSelected : [])
+    }
+
     @ViewBuilder private var backgroundPicker: some View {
         let style = model.document.style.background
-        Picker("Background type", selection: Binding(
-            get: { model.document.style.background.kind },
-            set: { kind in
-                if kind == .image && model.document.style.background.imageFile == nil {
-                    model.chooseBackgroundImage()
-                } else {
-                    model.checkpoint()
-                    model.document.style.background.kind = kind
-                }
-            }
-        )) {
-            Text("Gallery").tag(BackgroundKind.generated)
-            Text("Solid").tag(BackgroundKind.solid)
-            Text("Gradient").tag(BackgroundKind.gradient)
-            Text("Image").tag(BackgroundKind.image)
-        }.labelsHidden().pickerStyle(.segmented).controlSize(.small).tint(PeloraTheme.lagoon)
+        HStack(spacing: 2) {
+            backgroundType(.motion, "Motion", "waveform.path")
+            backgroundType(.generated, "Gallery", "square.grid.2x2")
+            backgroundType(.solid, "Solid", "square.fill")
+            backgroundType(.gradient, "Gradient", "circle.lefthalf.filled")
+            backgroundType(.image, "Image", "photo")
+        }
         switch style.kind {
+        case .motion:
+            MotionPicker(model: model)
         case .generated:
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 6) {
                 ForEach(WallpaperLibrary.all) { paper in

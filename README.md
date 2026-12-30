@@ -17,10 +17,24 @@ Projects are saved as `.pelora` packages under `~/Movies/Pelora`.
 
 - Drag the six dots on the left of the floating bar to move it. The eye icon hides it for the current take. Click Pelora’s menu bar icon and choose **Show recording controls** to restore it. To start without the bar, turn off **Recording options → Show floating controls**.
 - The bar, notes and launcher are excluded from new screen and area captures. Window capture records only the selected window. If macOS cannot confirm that the recorder can be excluded, the floating controls stay hidden. Use the menu bar or **⌃⌥⌘R** to finish.
-- After recording, **Canvas** opens on the right. Choose a gallery thumbnail, solid color, two-color gradient or local image. Use the 12% margin preset to try the new framing on existing films. Save the film to keep edits.
+- After recording, **Canvas** opens on the right. Choose Motion, Gallery, Solid, Gradient or Image under **Background**. Use the 12% margin preset to try the new framing on existing films. Save the film to keep edits.
 - **Zoom** adjusts transitions and automatic magnification. Click a zoom on the timeline to change its timing or focus. Turn off **Follow pointer** to position the focus manually. **Rebuild automatic zooms** uses the selected take’s recorded clicks and typing and keeps manual zooms.
 - Choose **MP4** or **MOV** and **60 fps** for smooth motion. The editor targets 60 Hz and uses a smaller preview during playback. Export uses the resolution selected in the export sheet.
 - The right sidebar also groups clip edits and annotations under **Clip**, cursor styling under **Pointer**, and webcam placement under **Camera**. **Audio**, **Captions** and **Privacy** each have their own tab. Keyboard shortcut overlays are under **Captions**.
+
+### Motion backgrounds
+
+After recording or importing a clip, choose **Canvas → Background → Motion**. Select a family and click a thumbnail. Hover while paused to sample the animation at normal speed. Press **Space** to play it behind your film. Reduce Motion disables hover previews.
+
+| Family | Presets | Effect |
+| --- | --- | --- |
+| Dither | Drift, Current, Eddy | Shifting fields of colour on a fixed dot grid |
+| ASCII | Diffusion, Ribbons, Symbols | Pools of ink, green bands or waves of lit symbols |
+| Meadow | Daisies, Poppies, Night | Wind bends the stems and moves individual petals |
+
+**Motion speed** runs from 0× for a still image to 2×. Use **Margin** to reveal more of the scene. The playhead controls the animation, so a cut or a change to clip speed keeps the same continuous background. Save the film or a look to keep the preset and speed. Transparent ProRes exports skip the backdrop.
+
+The Metal renderer in `App/Pelora/Labs` adapts the Dithering Lab, ASCII studies, Symbol Wave and Painted Meadow from [Profile main at 6f23a21](https://github.com/ac14choudhary/Profile/tree/6f23a21d38a2ce427d3e99a4d4fd14cf80aebd30). It uses the same film clock for preview and export. The bundled Meadow files store individual brush strokes for wide, square and tall canvases. To regenerate those files from the matching Profile checkout, run `node --experimental-strip-types Tools/generate-meadows.mjs /path/to/Profile` with Node 22.6 or later. The app runs locally without Node or a network connection.
 
 ## Build and run on a Mac
 
