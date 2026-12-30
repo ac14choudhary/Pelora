@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Foundation
 import PeloraCore
 import ScreenCaptureKit
@@ -27,6 +28,11 @@ struct FinishedTake {
 @MainActor
 final class CaptureCoordinator {
     private let screen = ScreenCaptureSession()
+    private var recorderApp: SCRunningApplication?
+    var canShowOverlays: Bool {
+        if case .device = options?.target { return true }
+        return screen.canShowOverlays
+    }
     private let cursor = CursorEventRecorder()
     private let camera = WebcamRecorder()
     private let microphone = MicrophoneRecorder()
@@ -34,11 +40,17 @@ final class CaptureCoordinator {
     private let appAudio = AppAudioCapture()
     private let clock = RecordingClock()
     private(set) var isRecording = false
+    private(set) var recordsSystemPointer = false
     private var takeDirectory: URL?
     private var options: RecordingOptions?
 
     func availableDisplays() async throws -> [SCDisplay] {
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        // Save our process while the launcher is still on screen. Some
+        // systems omit it once every Pelora window has been ordered out.
+        if let own = content.applications.first(where: { $0.processID == ProcessInfo.processInfo.processIdentifier }) {
+            recorderApp = own
+        }
         return content.displays
     }
 
@@ -56,6 +68,7 @@ final class CaptureCoordinator {
 
     func start(_ options: RecordingOptions, into projectDirectory: URL) async throws {
         self.options = options
+        recordsSystemPointer = false
         let takeID = UUID()
         let directory = projectDirectory.appendingPathComponent("takes/\(takeID.uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -75,7 +88,10 @@ final class CaptureCoordinator {
             if case .device(let uniqueID) = options.target {
                 try device.start(uniqueID: uniqueID, to: screenURL, clock: clock)
             } else {
+                recordsSystemPointer = !cursor.prepare()
                 try await screen.start(
+                    showsCursor: recordsSystemPointer,
+                    recorderApp: recorderApp,
                     target: options.target,
                     screenURL: screenURL,
                     systemAudioURL: systemURL,
@@ -84,7 +100,7 @@ final class CaptureCoordinator {
                     excludeNotifications: options.excludeNotifications,
                     audioAppBundleIDs: options.audioAppBundleIDs
                 )
-                cursor.start(clock: clock, geometry: screen.geometryBox)
+                if !recordsSystemPointer { cursor.start(clock: clock, geometry: screen.geometryBox) }
             }
             if appAudioOnly {
                 try await appAudio.start(
@@ -153,9 +169,13 @@ final class CaptureCoordinator {
         }
         DesktopChrome.restoreIcons()
         guard let directory = takeDirectory else { throw RecorderError.writerFailed }
+        let movie = AVURLAsset(url: directory.appendingPathComponent("screen.mov"))
+        guard let tracks = try? await movie.loadTracks(withMediaType: .video), !tracks.isEmpty else {
+            throw RecorderError.writerFailed
+        }
         let geometry = screen.geometry
         let deviceTake = if case .device = options?.target { true } else { false }
-        let duration = max(clock.now(), screen.recordedDuration, track.duration, 0.2)
+        let duration = max(clock.now(), deviceTake ? 0 : screen.recordedDuration, track.duration, 0.2)
         let take = Take(
             name: name,
             duration: duration,
@@ -165,7 +185,8 @@ final class CaptureCoordinator {
             cameraFile: options?.camera == true ? relative(directory.appendingPathComponent("camera.mov")) : nil,
             microphoneFile: options?.microphone == true ? relative(directory.appendingPathComponent("microphone.m4a")) : nil,
             systemAudioFile: systemAudioPath(directory: directory),
-            cursor: track
+            cursor: track,
+            systemPointerInVideo: recordsSystemPointer
         )
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]

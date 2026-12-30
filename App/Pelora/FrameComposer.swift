@@ -6,8 +6,31 @@ import PeloraCore
 import Vision
 
 enum FrameComposer {
-    private static func ciContext() -> CIContext {
-        CIContext(options: [.useSoftwareRenderer: false])
+    private static let contextGPU = CIContext(options: [.useSoftwareRenderer: false, .cacheIntermediates: false])
+
+    // NSCache is thread-safe. The keys only identify generated artwork, never user frames.
+    private final class WallpaperCache: @unchecked Sendable {
+        private let images = NSCache<NSString, CGImage>()
+
+        init() {
+            images.totalCostLimit = 64 * 1024 * 1024
+            images.countLimit = 18
+        }
+
+        func get(id: String, width: Int, height: Int) -> CGImage? {
+            let key = "\(width)x\(height)-\(id)" as NSString
+            if let hit = images.object(forKey: key) { return hit }
+            let pixels = WallpaperLibrary.render(id: id, width: width, height: height)
+            guard let result = FrameComposer.image(from: pixels, width: width, height: height) else { return nil }
+            images.setObject(result, forKey: key, cost: result.bytesPerRow * height)
+            return result
+        }
+    }
+
+    private static let wallpapers = WallpaperCache()
+
+    static func wallpaperThumbnail(id: String) -> CGImage? {
+        wallpapers.get(id: id, width: 168, height: 96)
     }
 
     static func render(
@@ -43,14 +66,16 @@ enum FrameComposer {
             drawBackground(document.style.background, image: backgroundImage, blur: finish.backgroundBlur, in: context, size: canvas)
         }
 
-        let pad = document.style.padding * min(canvas.width, canvas.height)
-        let inset = document.style.inset * min(canvas.width, canvas.height)
-        let content = CGRect(
-            x: pad + inset,
-            y: pad + inset,
-            width: max(canvas.width - (pad + inset) * 2, 2),
-            height: max(canvas.height - (pad + inset) * 2, 2)
-        )
+        let crop = CropMath.clamped(finish.crop)
+        let picture = cropped(screen, crop: crop) ?? screen
+        let pad = (document.style.padding + document.style.inset) * min(canvas.width, canvas.height)
+        let bounds = CGRect(origin: .zero, size: canvas).insetBy(dx: pad, dy: pad)
+        let fit = min(bounds.width / CGFloat(picture.width), bounds.height / CGFloat(picture.height))
+        let fitWidth = CGFloat(picture.width) * fit
+        let fitHeight = CGFloat(picture.height) * fit
+        let stage = document.cameraStage(atOutputTime: outputTime)
+        let content = camera != nil && (stage == .full || stage == .split) ? bounds :
+            CGRect(x: bounds.midX - fitWidth / 2, y: bounds.midY - fitHeight / 2, width: fitWidth, height: fitHeight)
         let radius = document.style.cornerRadius * min(content.width, content.height)
 
         if document.style.shadow > 0.01 {
@@ -68,12 +93,19 @@ enum FrameComposer {
             context.restoreGState()
         }
 
-        let crop = CropMath.clamped(finish.crop)
-        let picture = cropped(screen, crop: crop) ?? screen
         let track = CropMath.remap(take.cursor, crop: crop)
         var zoomSettings = document.zoomSettings
         if finish.instantZoom { zoomSettings.instant = true }
-        let zooms = document.zooms.filter { $0.takeID == take.id }
+        let zooms = document.zooms.compactMap { segment -> ZoomSegment? in
+            guard segment.takeID == take.id, segment.contains(moment.sourceTime) else { return nil }
+            var zoom = segment
+            if zoom.generated {
+                zoom.sourceStart = max(0, zoom.sourceStart)
+                zoom.sourceEnd = min(take.duration, zoom.sourceEnd)
+            }
+            zoom.pinnedPoint = CropMath.remap(zoom.pinnedPoint, crop: crop)
+            return zoom
+        }
         let pose = ZoomEngine.pose(
             at: moment.sourceTime,
             track: track,
@@ -81,7 +113,6 @@ enum FrameComposer {
             settings: zoomSettings
         )
         let visible = ZoomEngine.visibleRect(for: pose)
-        let stage = document.cameraStage(atOutputTime: outputTime)
         let axis = document.splitAxis(atOutputTime: outputTime)
         let preparedCamera = camera.map { prepared($0, finish: finish) }
         let screenContent: CGRect
@@ -112,7 +143,7 @@ enum FrameComposer {
                 width: visible.width * CGFloat(picture.width),
                 height: visible.height * CGFloat(picture.height)
             )
-            let useGlass = finish.focusGlass
+            let useGlass = finish.focusGlass && track.hasPointerTrack && track.sample(at: moment.sourceTime).outsideCapture != true
             if useGlass {
                 context.draw(picture, in: screenContent)
                 let pointer = CropMath.remap(track.sample(at: moment.sourceTime).position, crop: .unit)
@@ -125,35 +156,11 @@ enum FrameComposer {
                     context: context
                 )
             } else {
-                if document.cursorStyle.motionBlur, pose.scale > 1.02 {
-                    let earlier = ZoomEngine.pose(
-                        at: max(0, moment.sourceTime - 1.0 / 30.0),
-                        track: track,
-                        segments: zooms,
-                        settings: zoomSettings
-                    )
-                    let earlierVisible = ZoomEngine.visibleRect(for: earlier)
-                    let earlierSource = CGRect(
-                        x: earlierVisible.x * CGFloat(picture.width),
-                        y: earlierVisible.y * CGFloat(picture.height),
-                        width: earlierVisible.width * CGFloat(picture.width),
-                        height: earlierVisible.height * CGFloat(picture.height)
-                    )
-                    if let ghost = picture.cropping(to: earlierSource.integral) {
-                        context.setAlpha(0.28)
-                        drawSharp(ghost, in: screenContent, context: context)
-                        context.setAlpha(1)
-                    }
-                }
-                if let croppedFrame = picture.cropping(to: source.integral) {
-                    drawSharp(croppedFrame, in: screenContent, context: context)
-                } else {
-                    context.draw(picture, in: screenContent)
-                }
+                drawSharp(picture, source: source, in: screenContent, context: context)
             }
 
             let smooth = finish.smoothingEnabled(for: moment.clip.id)
-            if !moment.clip.hideCursor {
+            if track.hasPointerTrack, !moment.clip.hideCursor, !document.cursorStyle.hidden {
                 var style = document.cursorStyle
                 if !smooth { style.smoothing = 0 }
                 if finish.cursorSpotlight {
@@ -164,14 +171,15 @@ enum FrameComposer {
                         style: style,
                         finish: finish,
                         visible: useGlass ? .unit : visible,
-                        content: CGRect(x: 0, y: 0, width: width, height: height),
+                        content: screenContent,
+                        canvas: CGRect(x: 0, y: 0, width: width, height: height),
                         context: context
                     )
                     context.saveGState()
                     context.addPath(CGPath(roundedRect: screenContent, cornerWidth: radius, cornerHeight: radius, transform: nil))
                     context.clip()
                 }
-            drawCursor(
+                drawCursor(
                     track: track,
                     sourceTime: moment.sourceTime,
                     outputTime: outputTime,
@@ -310,14 +318,16 @@ enum FrameComposer {
             drawn = blur > 0.02 ? context.makeImage() : nil
         case .image:
             if let backgroundImage {
-                context.draw(backgroundImage, in: CGRect(origin: .zero, size: size))
+                let factor = max(size.width / CGFloat(backgroundImage.width), size.height / CGFloat(backgroundImage.height))
+                let w = CGFloat(backgroundImage.width) * factor
+                let h = CGFloat(backgroundImage.height) * factor
+                context.draw(backgroundImage, in: CGRect(x: (size.width - w) / 2, y: (size.height - h) / 2, width: w, height: h))
                 drawn = blur > 0.02 ? context.makeImage() : nil
                 break
             }
             fallthrough
         case .generated:
-            let pixels = WallpaperLibrary.render(id: style.generatedID, width: Int(size.width), height: Int(size.height))
-            if let image = image(from: pixels, width: Int(size.width), height: Int(size.height)) {
+            if let image = wallpapers.get(id: style.generatedID, width: Int(size.width), height: Int(size.height)) {
                 context.draw(image, in: CGRect(origin: .zero, size: size))
             }
             drawn = blur > 0.02 ? context.makeImage() : nil
@@ -358,11 +368,13 @@ enum FrameComposer {
         context.strokeEllipse(in: glass.insetBy(dx: 1.5, dy: 1.5))
     }
 
-    private static func drawSharp(_ image: CGImage, in rect: CGRect, context: CGContext) {
+    private static func drawSharp(_ image: CGImage, source: CGRect? = nil, in rect: CGRect, context: CGContext) {
         let width = max(Int(rect.width.rounded()), 2)
         let height = max(Int(rect.height.rounded()), 2)
-        if let scaled = MetalScale.lanczos(image, width: width, height: height) {
+        if let scaled = MetalScale.lanczos(image, width: width, height: height, source: source) {
             context.draw(scaled, in: rect)
+        } else if let source, let piece = image.cropping(to: source.integral) {
+            context.draw(piece, in: rect)
         } else {
             context.draw(image, in: rect)
         }
@@ -408,8 +420,9 @@ enum FrameComposer {
         guard rendered.opacity > 0.02 else { return }
         let point = map(rendered.position, visible: visible, into: content)
         let press = finish.cursorPress && rendered.clickPulse > 0 ? 1 - 0.16 * rendered.clickPulse : 1
-        let size = 18 * style.size * press
-        let tilt = finish.cursorTilt ? min(max(rendered.velocity.x * 0.35, -0.35), 0.35) : 0
+        // Scale with the canvas so a preview and a 4K export have the same proportions.
+        let size = max(10, 18 * max(content.width, content.height) / 1450) * style.size * press
+        let tilt = finish.cursorTilt && style.smoothing > 0 ? min(max(rendered.velocity.x * 0.08, -0.12), 0.12) : 0
         let kind = finish.autoCursorKind ? track.sample(at: sourceTime).kind : nil
 
         if style.motionBlur {
@@ -418,8 +431,8 @@ enum FrameComposer {
             if speed > 0.35, steps > 0 {
                 for step in 1...steps {
                     let trail = Vec2(
-                        x: rendered.position.x - rendered.velocity.x * 0.012 * Double(step),
-                        y: rendered.position.y - rendered.velocity.y * 0.012 * Double(step)
+                        x: rendered.position.x - rendered.velocity.x * 0.003 * Double(step),
+                        y: rendered.position.y - rendered.velocity.y * 0.003 * Double(step)
                     )
                     let trailPoint = map(trail, visible: visible, into: content)
                     drawGlyph(finish: finish, kind: kind, at: trailPoint, size: size, opacity: rendered.opacity * 0.16, tilt: tilt, context: context)
@@ -441,13 +454,15 @@ enum FrameComposer {
         finish: FilmFinish,
         visible: Rect2,
         content: CGRect,
+        canvas: CGRect,
         context: CGContext
     ) {
         let rendered = CursorSmoother.render(track: track, style: style, at: sourceTime)
+        guard rendered.opacity > 0.02 else { return }
         let point = map(rendered.position, visible: visible, into: content)
         let radius = min(content.width, content.height) * CGFloat(min(max(finish.spotlightRadius, 0.06), 0.4))
         context.saveGState()
-        context.addRect(content)
+        context.addRect(canvas)
         context.addEllipse(in: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2))
         context.setFillColor(NSColor.black.withAlphaComponent(0.38).cgColor)
         context.fillPath(using: .evenOdd)
@@ -809,7 +824,7 @@ enum FrameComposer {
             current = CIImage(cgImage: cut)
         }
         let extent = current.extent.integral
-        return ciContext().createCGImage(current, from: extent) ?? image
+        return contextGPU.createCGImage(current, from: extent) ?? image
     }
 
     private static func cutout(_ image: CGImage) -> CGImage? {
@@ -828,7 +843,7 @@ enum FrameComposer {
             kCIInputBackgroundImageKey: clear,
             kCIInputMaskImageKey: maskImage
         ])
-        return ciContext().createCGImage(blended, from: input.extent)
+        return contextGPU.createCGImage(blended, from: input.extent)
     }
 
     private static func blurred(_ image: CGImage, radius: Double) -> CGImage? {
@@ -837,7 +852,7 @@ enum FrameComposer {
             .clampedToExtent()
             .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius])
             .cropped(to: input.extent)
-        return ciContext().createCGImage(output, from: input.extent)
+        return contextGPU.createCGImage(output, from: input.extent)
     }
 
     private static func map(_ point: Vec2, visible: Rect2, into content: CGRect) -> CGPoint {

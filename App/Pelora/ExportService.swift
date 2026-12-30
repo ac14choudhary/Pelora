@@ -15,12 +15,13 @@ private final class ExportFramePump: @unchecked Sendable {
     private let input: AVAssetWriterInput
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor
     private let progress: @Sendable (Double) -> Void
-    private let sampler = MediaSampler()
+    private let sampler: MediaSampler
     private var index = 0
     private var lastBuffer: CVPixelBuffer?
     private var finished = false
 
     init(
+        sampler: MediaSampler,
         document: ProjectDocument,
         projectDirectory: URL,
         canvas: CGSize,
@@ -30,6 +31,7 @@ private final class ExportFramePump: @unchecked Sendable {
         adaptor: AVAssetWriterInputPixelBufferAdaptor,
         progress: @escaping @Sendable (Double) -> Void
     ) {
+        self.sampler = sampler
         self.document = document
         self.projectDirectory = projectDirectory
         self.canvas = canvas
@@ -187,7 +189,8 @@ enum ExportService {
             throw writer.error ?? RecorderError.writerFailed
         }
 
-        let pump = ExportFramePump(
+        let pump = await ExportFramePump(
+            sampler: exportSampler(document, projectDirectory),
             document: document,
             projectDirectory: projectDirectory,
             canvas: canvas,
@@ -209,7 +212,16 @@ enum ExportService {
         }
     }
 
-    fileprivate static func renderFrame(
+    private static func exportSampler(_ document: ProjectDocument, _ directory: URL) async -> MediaSampler {
+        let sampler = MediaSampler()
+        for take in document.takes where document.timeline.clips.contains(where: { $0.takeID == take.id }) {
+            await sampler.prepare(directory.appendingPathComponent(take.screenFile))
+            if let camera = take.cameraFile { await sampler.prepare(directory.appendingPathComponent(camera)) }
+        }
+        return sampler
+    }
+
+    static func renderFrame(
         document: ProjectDocument,
         projectDirectory: URL,
         time: Double,
@@ -238,13 +250,25 @@ enum ExportService {
         )
     }
 
-    private static func backgroundImage(document: ProjectDocument, projectDirectory: URL) -> CGImage? {
+    // Imported images have unique project-relative names. Keep decoded artwork
+    // off the filesystem during playback and export.
+    private final class ArtworkCache: NSCache<NSURL, CGImage>, @unchecked Sendable {}
+    private static let artwork: ArtworkCache = {
+        let cache = ArtworkCache()
+        cache.totalCostLimit = 128 * 1024 * 1024
+        return cache
+    }()
+
+    static func backgroundImage(document: ProjectDocument, projectDirectory: URL) -> CGImage? {
         guard document.style.background.kind == .image,
               let file = document.style.background.imageFile else { return nil }
         let url = projectDirectory.appendingPathComponent(file)
+        if let image = artwork.object(forKey: url as NSURL) { return image }
         guard let image = NSImage(contentsOf: url) else { return nil }
         var rect = CGRect(origin: .zero, size: image.size)
-        return image.cgImage(forProposedRect: &rect, context: nil, hints: nil)
+        guard let result = image.cgImage(forProposedRect: &rect, context: nil, hints: nil) else { return nil }
+        artwork.setObject(result, forKey: url as NSURL, cost: result.bytesPerRow * result.height)
+        return result
     }
 
     private static func muxAudio(
@@ -425,7 +449,7 @@ enum ExportService {
         let gifProperties = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary
         CGImageDestinationSetProperties(destinationRef, gifProperties)
         let frameProperties = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: delay]] as CFDictionary
-        let sampler = MediaSampler()
+        let sampler = await exportSampler(document, projectDirectory)
         let edgeCap: CGFloat = document.export.quality == .high ? 1080 : (document.export.quality == .draft ? 640 : 960)
         let maxEdge = min(max(canvas.width, canvas.height), edgeCap)
         let scale = maxEdge / max(max(canvas.width, canvas.height), 1)

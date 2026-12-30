@@ -45,13 +45,18 @@ final class CaptureGeometryBox: @unchecked Sendable {
 
 final class ScreenCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @unchecked Sendable {
     private let queue = DispatchQueue(label: "pelora.screen")
+    private(set) var canShowOverlays = false
+    private var followsWindow = false
     private var stream: SCStream?
     private var writer: MovieWriter?
     private var clock: RecordingClock?
     let geometryBox = CaptureGeometryBox()
     var geometry: CaptureGeometry { geometryBox.current }
 
+    @MainActor
     func start(
+        showsCursor: Bool,
+        recorderApp: SCRunningApplication?,
         target: CaptureTarget,
         screenURL: URL,
         systemAudioURL: URL?,
@@ -61,7 +66,7 @@ final class ScreenCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
         audioAppBundleIDs: [String] = []
     ) async throws {
         self.clock = clock
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
+        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         let filter: SCContentFilter
         var sourceRect: CGRect?
         var pointSize = CGSize(width: 1920, height: 1080)
@@ -70,32 +75,42 @@ final class ScreenCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
         let hiddenBundles: Set<String> = excludeNotifications
             ? ["com.apple.notificationcenterui", "com.apple.UserNotificationCenter", "com.apple.controlcenter"]
             : []
-        let ownWindows = content.windows.filter {
-            let bundle = $0.owningApplication?.bundleIdentifier
-            return bundle == Bundle.main.bundleIdentifier || hiddenBundles.contains(bundle ?? "")
+        // The controls and speaker notes are created after the stream starts.
+        // Exclude the process so the filter covers future windows as well.
+        let pid = ProcessInfo.processInfo.processIdentifier
+        var excludedApps = content.applications.filter {
+            $0.processID == pid || $0.bundleIdentifier == Bundle.main.bundleIdentifier ||
+                hiddenBundles.contains($0.bundleIdentifier)
         }
+        if let recorderApp, recorderApp.processID == pid, !excludedApps.contains(where: { $0.processID == pid }) {
+            excludedApps.append(recorderApp)
+        }
+        canShowOverlays = excludedApps.contains { $0.processID == pid }
         _ = audioAppBundleIDs
 
+        followsWindow = false
         switch target {
         case .display(let id):
-            guard let display = content.displays.first(where: { $0.displayID == id }) ?? content.displays.first else {
+            guard let display = content.displays.first(where: { $0.displayID == id }) else {
                 throw RecorderError.noDisplay
             }
-            filter = SCContentFilter(display: display, excludingWindows: ownWindows)
+            filter = SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: [])
             pointSize = CGSize(width: display.width, height: display.height)
             origin = display.frame.origin
         case .window(let id):
-            guard let window = content.windows.first(where: { $0.windowID == id }) else {
+            followsWindow = true
+            guard let window = content.windows.first(where: { $0.windowID == id && $0.isOnScreen && $0.owningApplication?.processID != pid }) else {
                 throw RecorderError.noDisplay
             }
+            canShowOverlays = true
             filter = SCContentFilter(desktopIndependentWindow: window)
             pointSize = window.frame.size
             origin = window.frame.origin
         case .area(let displayID, let rect):
-            guard let display = content.displays.first(where: { $0.displayID == displayID }) ?? content.displays.first else {
+            guard let display = content.displays.first(where: { $0.displayID == displayID }) else {
                 throw RecorderError.noDisplay
             }
-            filter = SCContentFilter(display: display, excludingWindows: ownWindows)
+            filter = SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: [])
             sourceRect = rect
             pointSize = rect.size
             let mapped = CaptureMapping.globalOrigin(
@@ -117,7 +132,7 @@ final class ScreenCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
         configuration.height = pixelHeight
         configuration.minimumFrameInterval = CMTime(value: 1, timescale: CMTimeScale(fps))
         configuration.queueDepth = 6
-        configuration.showsCursor = false
+        configuration.showsCursor = showsCursor
         configuration.pixelFormat = kCVPixelFormatType_32BGRA
         configuration.capturesAudio = systemAudioURL != nil
         configuration.sampleRate = 48_000
@@ -161,7 +176,7 @@ final class ScreenCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
         switch type {
         case .screen:
             guard isCompleteFrame(sampleBuffer) else { return }
-            if let rect = screenRect(sampleBuffer), rect.width > 1, rect.height > 1 {
+            if followsWindow, let rect = screenRect(sampleBuffer), rect.width > 1, rect.height > 1 {
                 geometryBox.update(origin: rect.origin, size: rect.size)
             }
             writer?.appendVideo(sampleBuffer, at: clock.now())

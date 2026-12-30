@@ -3,43 +3,37 @@ import PeloraCore
 
 struct TimelinePane: View {
     @Bindable var model: AppModel
+    var compact = false
     @State private var hoveringClipID: UUID?
+
+    @State private var trimOrigin: (clip: Clip, total: Double)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Button(model.isPlaying ? "Pause" : "Play") { model.togglePlayback() }
                     .buttonStyle(PeloraButtonStyle(kind: .primary))
+                    .fixedSize()
                     .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
                 Button("Split") { model.splitAtPlayhead() }
                     .buttonStyle(PeloraButtonStyle())
+                    .fixedSize()
                     .accessibilityLabel("Split at the playhead")
                 Button("Delete clip") { model.deleteSelectedClip() }
                     .buttonStyle(PeloraButtonStyle(kind: .destructive))
                     .disabled(model.selectedClipID == nil)
+                    .fixedSize()
                     .accessibilityLabel("Delete clip")
                 Button("Add zoom") { model.addManualZoom() }
                     .buttonStyle(PeloraButtonStyle())
+                    .fixedSize()
                     .accessibilityLabel("Add zoom")
-                Spacer()
-                Text("Timeline")
-                    .font(PeloraTheme.caption)
-                    .foregroundStyle(PeloraTheme.mute)
-                Text("Zoom")
-                    .font(PeloraTheme.caption)
-                    .foregroundStyle(PeloraTheme.mute)
-                PeloraSliderTrack(
-                    value: $model.timelineZoom,
-                    range: 1...4,
-                    label: "Timeline zoom",
-                    readout: String(format: "%.1f times", model.timelineZoom)
-                )
-                .frame(width: 88)
-                Text(String(format: "%.1f×", model.timelineZoom))
-                    .font(PeloraTheme.mono)
-                    .foregroundStyle(PeloraTheme.mute)
-                    .frame(width: 36, alignment: .trailing)
+                Spacer(minLength: 0)
+                if !compact {
+                    Text("Drag clip edges to trim").font(PeloraTheme.caption).foregroundStyle(PeloraTheme.mute).fixedSize()
+                }
                 Text(String(format: "%.2fs", model.playhead))
+                    .fixedSize()
                     .font(PeloraTheme.mono)
                     .foregroundStyle(PeloraTheme.mute)
                     .accessibilityLabel("Playhead")
@@ -57,6 +51,8 @@ struct TimelinePane: View {
             .padding(.horizontal, 16)
 
             waveformLane
+                .contentShape(Rectangle())
+                .onTapGesture { model.inspector = .audio }
 
             lane(title: "Film", color: PeloraTheme.lagoon) {
                 ForEach(Array(model.document.timeline.clips.enumerated()), id: \.element.id) { index, clip in
@@ -81,7 +77,12 @@ struct TimelinePane: View {
                             label: String(format: "%.1f×", zoom.scale),
                             selected: model.selectedZoomID == zoom.id
                         )
-                        .onTapGesture { model.selectedZoomID = zoom.id }
+                        .opacity(zoom.enabled && (!zoom.generated || model.document.zoomSettings.enabled) ? 1 : 0.42)
+                        .onTapGesture {
+                            model.selectedZoomID = zoom.id
+                            model.selectedClipID = model.document.timeline.locate(outputTime: span.start + span.duration / 2)?.clip.id
+                            model.inspector = .zoom
+                        }
                     }
                 }
                 playheadMark
@@ -95,7 +96,7 @@ struct TimelinePane: View {
                         label: layout.stage?.label ?? "Camera",
                         selected: model.selectedLayoutID == layout.id
                     )
-                    .onTapGesture { model.selectedLayoutID = layout.id }
+                    .onTapGesture { model.selectedLayoutID = layout.id; model.inspector = .camera }
                 }
                 playheadMark
             }
@@ -109,6 +110,7 @@ struct TimelinePane: View {
                             label: cue.text,
                             selected: false
                         )
+                        .onTapGesture { model.inspector = .captions }
                     }
                 }
                 playheadMark
@@ -172,6 +174,7 @@ struct TimelinePane: View {
                 .fill(PeloraTheme.clayInk)
                 .frame(width: 2, height: 28)
                 .offset(x: proxy.size.width * model.playhead / total)
+                .allowsHitTesting(false)
                 .accessibilityHidden(true)
         }
     }
@@ -187,30 +190,29 @@ struct TimelinePane: View {
                 Text(label)
                     .font(PeloraTheme.caption.weight(.medium))
                     .lineLimit(1)
-                    .padding(.horizontal, 10)
-                    .frame(width: width, height: 22, alignment: .leading)
+                    .padding(.horizontal, selected ? 21 : 10)
+                    .frame(width: width, height: 26, alignment: .leading)
                     .background(selected ? PeloraTheme.lagoon : (hovering ? PeloraTheme.lagoon.opacity(0.28) : PeloraTheme.lagoon.opacity(0.18)))
                     .foregroundStyle(selected ? Color.white : PeloraTheme.ink)
                     .clipShape(RoundedRectangle(cornerRadius: PeloraTheme.radiusSmall, style: .continuous))
-                if selected, let take = model.document.take(id: clip.takeID) {
-                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(Color.white.opacity(0.9))
-                        .frame(width: 4, height: 14)
-                        .padding(.leading, 3)
-                        .contentShape(Rectangle().inset(by: -4))
-                        .gesture(trimGesture(clip: clip, take: take, edge: .start, width: proxy.size.width, total: total))
-                        .accessibilityLabel("Trim start")
-                    RoundedRectangle(cornerRadius: 2, style: .continuous)
-                        .fill(Color.white.opacity(0.9))
-                        .frame(width: 4, height: 14)
-                        .offset(x: width - 7)
-                        .contentShape(Rectangle().inset(by: -4))
-                        .gesture(trimGesture(clip: clip, take: take, edge: .end, width: proxy.size.width, total: total))
-                        .accessibilityLabel("Trim end")
+                if selected {
+                    let grip = min(18, width / 2)
+                    ForEach([TrimEdge.start, .end], id: \.self) { edge in
+                        let left = edge == .start
+                        Image(systemName: left ? "chevron.compact.left" : "chevron.compact.right")
+                            .font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
+                            .frame(width: grip, height: 26)
+                            .background(Color.black.opacity(0.23), in: RoundedRectangle(cornerRadius: 6))
+                            .contentShape(Rectangle())
+                            .gesture(trimGesture(clip: clip, edge: edge, width: proxy.size.width, total: total))
+                            .help(left ? "Drag to trim the beginning" : "Drag to trim the end")
+                            .accessibilityLabel(left ? "Trim start" : "Trim end")
+                            .offset(x: left ? 0 : width - grip)
+                    }
                 }
             }
-            .offset(x: x, y: 3)
-            .onTapGesture { model.selectedClipID = clip.id }
+            .offset(x: x, y: 1)
+            .onTapGesture { model.selectedClipID = clip.id; model.inspector = .clip }
             .onHover { hoveringClipID = $0 ? clip.id : (hoveringClipID == clip.id ? nil : hoveringClipID) }
             .accessibilityLabel(label)
             .accessibilityAddTraits(selected ? .isSelected : [])
@@ -219,19 +221,23 @@ struct TimelinePane: View {
 
     private enum TrimEdge { case start, end }
 
-    private func trimGesture(clip: Clip, take: Take, edge: TrimEdge, width: CGFloat, total: Double) -> some Gesture {
-        DragGesture()
+    private func trimGesture(clip: Clip, edge: TrimEdge, width: CGFloat, total: Double) -> some Gesture {
+        DragGesture(minimumDistance: 2, coordinateSpace: .global)
             .onChanged { value in
-                model.selectedClipID = clip.id
-                let delta = Double(value.translation.width / max(width, 1)) * total * max(clip.speed, 0.05)
-                switch edge {
-                case .start:
-                    model.trimSelected(sourceStart: clip.sourceStart + delta)
-                case .end:
-                    model.trimSelected(sourceEnd: clip.sourceEnd + delta)
+                if trimOrigin == nil {
+                    model.checkpoint()
+                    trimOrigin = (clip, total)
+                    model.selectedClipID = clip.id
+                    model.inspector = .clip
                 }
-                _ = take
+                guard let origin = trimOrigin else { return }
+                let delta = value.translation.width / max(width, 1) * origin.total * max(origin.clip.speed, 0.05)
+                switch edge {
+                case .start: model.trimSelected(sourceStart: origin.clip.sourceStart + delta)
+                case .end: model.trimSelected(sourceEnd: origin.clip.sourceEnd + delta)
+                }
             }
+            .onEnded { _ in trimOrigin = nil }
     }
 
     private func flagMark(_ time: Double) -> some View {

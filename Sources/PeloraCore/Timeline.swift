@@ -11,6 +11,8 @@ public struct Take: Equatable, Sendable, Codable, Identifiable {
     public var microphoneFile: String?
     public var systemAudioFile: String?
     public var cursor: CursorTrack
+    /// True only for screen takes captured with the native pointer baked into the video.
+    public var systemPointerInVideo: Bool?
 
     public init(
         id: UUID = UUID(),
@@ -22,7 +24,8 @@ public struct Take: Equatable, Sendable, Codable, Identifiable {
         cameraFile: String? = nil,
         microphoneFile: String? = nil,
         systemAudioFile: String? = nil,
-        cursor: CursorTrack = CursorTrack()
+        cursor: CursorTrack = CursorTrack(),
+        systemPointerInVideo: Bool? = nil
     ) {
         self.id = id
         self.name = name
@@ -34,6 +37,7 @@ public struct Take: Equatable, Sendable, Codable, Identifiable {
         self.microphoneFile = microphoneFile
         self.systemAudioFile = systemAudioFile
         self.cursor = cursor
+        self.systemPointerInVideo = systemPointerInVideo
     }
 }
 

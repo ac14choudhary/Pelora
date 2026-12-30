@@ -60,10 +60,10 @@ public struct ZoomSettings: Equatable, Sendable, Codable {
         enabled: Bool = true,
         scale: Double = 1.85,
         leadIn: Double = 0.75,
-        leadOut: Double = 1.45,
+        leadOut: Double = 1.65,
         groupGap: Double = 2.4,
         proximity: Double = 0.22,
-        ease: Double = 0.42,
+        ease: Double = 0.62,
         instant: Bool = false
     ) {
         self.enabled = enabled
@@ -102,28 +102,18 @@ public struct CameraPose: Equatable, Sendable {
 }
 
 public enum ZoomEngine {
-    public static func generate(takeID: UUID, track: CursorTrack, settings: ZoomSettings) -> [ZoomSegment] {
+    public static func generate(takeID: UUID, track: CursorTrack, settings: ZoomSettings, duration: Double? = nil) -> [ZoomSegment] {
         guard settings.enabled else { return [] }
 
         var marks: [(time: Double, point: Vec2)] = track.clicks
             .filter(\.isDown)
             .map { ($0.time, $0.position) }
 
-        let typing = track.keys.filter(\.isTyping).map(\.time)
-        if let first = typing.first {
-            var burstStart = first
-            var previous = first
-            for time in typing.dropFirst() {
-                if time - previous > 0.7 {
-                    let point = track.sample(at: burstStart).position
-                    marks.append((burstStart, point))
-                    burstStart = time
-                }
-                previous = time
-            }
-            marks.append((burstStart, track.sample(at: burstStart).position))
+        // Continue holding the shot through typing, even during a long burst.
+        for key in track.keys where key.isTyping {
+            let pointer = track.sample(at: key.time)
+            if pointer.outsideCapture != true { marks.append((key.time, pointer.position)) }
         }
-
         marks.sort { $0.time < $1.time }
         guard !marks.isEmpty else { return [] }
 
@@ -142,10 +132,10 @@ public enum ZoomEngine {
         }
         groups.append(current)
 
-        var segments: [ZoomSegment] = groups.map { group in
+        let segments: [ZoomSegment] = groups.map { group in
             let start = max(0, group[0].time - settings.leadIn)
-            let end = group[group.count - 1].time + settings.leadOut
-            let focus = average(group.map(\.point))
+            let end = min(group[group.count - 1].time + settings.leadOut, duration ?? .infinity)
+            let focus = group[0].point
             return ZoomSegment(
                 takeID: takeID,
                 sourceStart: start,
@@ -157,8 +147,9 @@ public enum ZoomEngine {
             )
         }
 
-        segments = merge(segments, gap: 0.4)
-        return segments
+        // A brief change of target is a pan. Only pull back when there is
+        // enough time to show the whole screen before the next action.
+        return merge(segments.filter { $0.duration > 0.05 }, gap: 0.32)
     }
 
     public static func pose(
@@ -167,20 +158,33 @@ public enum ZoomEngine {
         segments: [ZoomSegment],
         settings: ZoomSettings
     ) -> CameraPose {
-        let active = segments.filter { $0.contains(sourceTime) }
-        guard let segment = active.max(by: { $0.scale < $1.scale }) else {
-            return .identity
+        var result = CameraPose.identity
+        // Composite overlapping edits by their eased weight, not by switching
+        // the winning segment abruptly on its first frame.
+        for segment in segments where segment.contains(sourceTime) && (settings.enabled || !segment.generated) {
+            let peak = max(1, segment.scale)
+            guard peak > 1 else { continue }
+            let ramp = min(max(settings.ease, 0.10), segment.duration * 0.45)
+            let edge = min(sourceTime - segment.sourceStart, segment.sourceEnd - sourceTime)
+            let weight = settings.instant ? 1 : smooth(edge / max(ramp, 0.001))
+            guard weight > 0 else { continue }
+            let target = segment.focus == .pinned
+                ? segment.pinnedPoint
+                : followedCenter(track: track, segment: segment, at: sourceTime, scale: peak)
+            // Interpolate the viewport, so scale and translation start and
+            // finish together instead of hitting the image boundary mid-ramp.
+            let destination = clampCenter(target, scale: peak)
+            let strength = weight * (1 - 1 / peak)
+            let center = Vec2.lerp(Vec2(x: 0.5, y: 0.5), destination, weight)
+            if result.scale == 1 {
+                result = CameraPose(center: center, scale: 1 / (1 - strength))
+            } else {
+                result.center = Vec2.lerp(result.center, destination, weight)
+                result.scale = MathSupport.lerp(result.scale, peak, weight)
+                result.center = clampCenter(result.center, scale: result.scale)
+            }
         }
-
-        let scale = easedScale(segment: segment, time: sourceTime, ease: settings.instant ? 0.02 : settings.ease)
-        let target: Vec2
-        switch segment.focus {
-        case .followCursor:
-            target = followedCenter(track: track, segment: segment, until: sourceTime, scale: max(segment.scale, 1))
-        case .pinned:
-            target = segment.pinnedPoint
-        }
-        return CameraPose(center: clampCenter(target, scale: scale), scale: scale)
+        return result
     }
 
     /// Visible source rectangle for a pose, in normalized capture space.
@@ -192,41 +196,42 @@ public enum ZoomEngine {
         return Rect2(x: center.x - width / 2, y: center.y - height / 2, width: width, height: height)
     }
 
-    private static func easedScale(segment: ZoomSegment, time: Double, ease: Double) -> Double {
-        let ease = max(ease, 0.05)
-        let into = MathSupport.clamp((time - segment.sourceStart) / ease, 0, 1)
-        let outOf = MathSupport.clamp((segment.sourceEnd - time) / ease, 0, 1)
-        let amount = min(MathSupport.easeInOut(into), MathSupport.easeInOut(outOf))
-        return MathSupport.lerp(1, max(segment.scale, 1), amount)
+    /// Quintic ease with zero velocity and acceleration at both ends.
+    private static func smooth(_ t: Double) -> Double {
+        let x = MathSupport.clamp(t, 0, 1)
+        return x * x * x * (10 + x * (6 * x - 15))
     }
 
-    /// Walks the cursor from the zoom start so the camera stays still inside a safe
-    /// area, then pans only after the pointer leaves that area.
     private static func followedCenter(
-        track: CursorTrack,
-        segment: ZoomSegment,
-        until time: Double,
-        scale: Double
+        track: CursorTrack, segment: ZoomSegment, at time: Double, scale: Double
     ) -> Vec2 {
-        let visible = 1 / max(scale, 1)
-        let safe = visible * 0.28
-        var center = track.sample(at: segment.sourceStart).position
-        var t = segment.sourceStart
-        let step = 1.0 / 60.0
-        while t < time {
-            t = min(time, t + step)
-            let cursor = track.sample(at: t).position
-            if abs(cursor.x - center.x) > safe {
-                center.x = MathSupport.lerp(center.x, cursor.x, 0.18)
-            }
-            if abs(cursor.y - center.y) > safe {
-                center.y = MathSupport.lerp(center.y, cursor.y, 0.18)
-            }
-            if abs(cursor.x - center.x) > visible * 0.42 || abs(cursor.y - center.y) > visible * 0.42 {
-                center = Vec2.lerp(center, cursor, 0.55)
-            }
+        guard track.hasPointerTrack else { return segment.pinnedPoint }
+        // Frame the actual click before it happens. Small movements inside the
+        // safe area never move the camera. Look ahead when the cursor travels.
+        let firstClick = track.clicks.first {
+            $0.isDown && $0.time >= segment.sourceStart && $0.time <= segment.sourceEnd
         }
-        return center
+        let anchor = firstClick?.position ?? segment.pinnedPoint
+        let start = min(firstClick?.time ?? segment.sourceStart, segment.sourceStart + 0.8)
+        let safe = 0.17 / scale
+        func offset(_ displacement: Double) -> Double {
+            let outside = max(0, abs(displacement) - safe)
+            return (displacement < 0 ? -1 : 1) * outside * smooth(outside / 0.10)
+        }
+        var target = Vec2.zero
+        var total = 0.0
+        // Fixed work per frame, even when scrubbing a multi-minute recording.
+        for i in -12...12 {
+            let delta = Double(i) / 12
+            let t = min(segment.sourceEnd, max(start, time + 0.075 + delta * 0.29))
+            let sample = track.sample(at: t)
+            let point = sample.outsideCapture == true ? anchor : sample.position
+            let w = (1 - delta * delta) * (1 - delta * delta)
+            let shift = Vec2(x: offset(point.x - anchor.x), y: offset(point.y - anchor.y))
+            target = target + clampCenter(anchor + shift, scale: scale) * w
+            total += w
+        }
+        return Vec2.lerp(clampCenter(anchor, scale: scale), target * (1 / total), smooth((time - start) / 0.30))
     }
 
     private static func clampCenter(_ center: Vec2, scale: Double) -> Vec2 {
@@ -243,7 +248,6 @@ public enum ZoomEngine {
         for next in segments.dropFirst() {
             if next.sourceStart - current.sourceEnd <= gap {
                 current.sourceEnd = max(current.sourceEnd, next.sourceEnd)
-                current.pinnedPoint = Vec2.lerp(current.pinnedPoint, next.pinnedPoint, 0.5)
             } else {
                 result.append(current)
                 current = next
@@ -251,11 +255,5 @@ public enum ZoomEngine {
         }
         result.append(current)
         return result
-    }
-
-    private static func average(_ points: [Vec2]) -> Vec2 {
-        guard !points.isEmpty else { return Vec2(x: 0.5, y: 0.5) }
-        let sum = points.reduce(Vec2.zero, +)
-        return sum * (1 / Double(points.count))
     }
 }

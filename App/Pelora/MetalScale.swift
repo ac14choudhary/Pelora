@@ -13,16 +13,19 @@ enum MetalScale {
         return CIContext(options: [.useSoftwareRenderer: false])
     }()
 
-    static func lanczos(_ image: CGImage, width: Int, height: Int) -> CGImage? {
+    static func lanczos(_ image: CGImage, width: Int, height: Int, source: CGRect? = nil) -> CGImage? {
         guard width > 1, height > 1 else { return image }
         let input = CIImage(cgImage: image)
-        let scaleX = CGFloat(width) / max(input.extent.width, 1)
-        let scaleY = CGFloat(height) / max(input.extent.height, 1)
+        // Keep the subpixel viewport through sampling. The screen track uses a
+        // top-left origin while Core Image measures from the lower left.
+        let crop = source ?? input.extent
+        let scaleX = CGFloat(width) / max(crop.width, 1)
+        let scaleY = CGFloat(height) / max(crop.height, 1)
         let scaled = input.applyingFilter("CILanczosScaleTransform", parameters: [
             kCIInputScaleKey: scaleY,
             kCIInputAspectRatioKey: scaleX / max(scaleY, 0.0001)
         ])
-        let shifted = scaled.transformed(by: CGAffineTransform(translationX: -scaled.extent.origin.x, y: -scaled.extent.origin.y))
+        let shifted = scaled.transformed(by: CGAffineTransform(translationX: -crop.minX * scaleX, y: -(input.extent.height - crop.maxY) * scaleY))
         let rect = CGRect(x: 0, y: 0, width: width, height: height)
         return context.createCGImage(shifted, from: rect)
     }

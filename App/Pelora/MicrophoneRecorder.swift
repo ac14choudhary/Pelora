@@ -81,8 +81,8 @@ final class MicrophoneRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDe
     func stop() async {
         session.stopRunning()
         let snapshot = takeSnapshot()
-        snapshot.input?.markAsFinished()
-        if snapshot.started, let writer = snapshot.writer {
+        if snapshot.started, let writer = snapshot.writer, writer.status == .writing {
+            snapshot.input?.markAsFinished()
             await AssetWriterSupport.finish(writer)
         }
         clearWriter()

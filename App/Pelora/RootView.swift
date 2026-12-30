@@ -5,6 +5,29 @@ struct RootView: View {
     @Bindable var model: AppModel
 
     var body: some View {
+        Group {
+            if model.isRecording {
+                VStack(spacing: 16) {
+                    Text(model.isPaused ? "Paused" : "Recording").font(PeloraTheme.title)
+                    Text(timeLabel(model.elapsed)).font(.system(size: 40, design: .monospaced))
+                    HStack {
+                        Button(model.isPaused ? "Resume" : "Pause") { model.togglePause() }
+                        Button("Finish") { Task { await model.finishRecording() } }
+                    }.disabled(model.isStopping)
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if model.usesLauncher {
+                RecordSheet(model: model)
+            } else {
+                editor.background(PlaybackKeys(model: model))
+            }
+        }
+        .background(PeloraTheme.paper)
+        .sheet(isPresented: $model.showExporter) { ExportSheet(model: model) }
+        .sheet(isPresented: $model.showCommandMenu) { CommandMenuSheet(model: model) }
+        .sheet(isPresented: $model.showShortcutList) { ShortcutListSheet() }
+    }
+
+    private var editor: some View {
         GeometryReader { geo in
             let compact = geo.size.width < 1240
             VStack(spacing: 0) {
@@ -12,36 +35,23 @@ struct RootView: View {
                 Divider().overlay(PeloraTheme.line)
                 HStack(spacing: 0) {
                     TakeRail(model: model)
-                        .frame(width: compact ? 200 : 224)
+                        .frame(width: compact ? 184 : 204)
                     Divider().overlay(PeloraTheme.line)
                     VStack(spacing: 0) {
                         StagePreview(model: model)
                         Divider().overlay(PeloraTheme.line)
-                        TimelinePane(model: model)
+                        TimelinePane(model: model, compact: compact)
                             .frame(height: compact ? 248 : 272)
                     }
                     Divider().overlay(PeloraTheme.line)
                     InspectorPane(model: model)
-                        .frame(width: compact ? 268 : 292)
+                        .frame(width: compact ? 288 : 316)
                 }
                 statusBar
             }
         }
         .background(PeloraTheme.paper)
         .focusEffectDisabled()
-        .sheet(isPresented: $model.showRecorder) {
-            RecordSheet(model: model)
-        }
-        .sheet(isPresented: $model.showExporter) {
-            ExportSheet(model: model)
-        }
-        .sheet(isPresented: $model.showCommandMenu) {
-            CommandMenuSheet(model: model)
-        }
-        .sheet(isPresented: $model.showShortcutList) {
-            ShortcutListSheet()
-        }
-        .background(PlaybackKeys(model: model))
     }
 
     private var header: some View {
@@ -52,28 +62,11 @@ struct RootView: View {
             KitInput(placeholder: "Film name", text: $model.document.name, label: "Film name")
                 .frame(maxWidth: 200)
             Spacer(minLength: 8)
-            if model.isRecording {
-                Text(timeLabel(model.elapsed))
-                    .font(PeloraTheme.mono)
-                    .foregroundStyle(PeloraTheme.clayInk)
-                Button(model.isPaused ? "Resume" : "Pause") { model.togglePause() }
-                    .buttonStyle(PeloraButtonStyle())
-                Button("Finish Take") {
-                    Task { await model.finishRecording() }
-                }
-                .buttonStyle(PeloraButtonStyle(kind: .primary))
-            } else {
+            Group {
                 Button("Import") { model.importVideo() }
                     .buttonStyle(PeloraButtonStyle(kind: .quiet))
                     .kitTooltip("Import a video")
                     .accessibilityLabel("Import")
-                Button("Notes") {
-                    model.showNotes = true
-                    SpeakerNotesPanel.shared.show(model: model)
-                }
-                .buttonStyle(PeloraButtonStyle(kind: .quiet))
-                .kitTooltip("Speaker notes")
-                .accessibilityLabel("Notes")
                 Button("Commands") { model.showCommandMenu = true }
                     .buttonStyle(PeloraButtonStyle(kind: .quiet))
                     .kitTooltip("Find a command")
@@ -97,11 +90,8 @@ struct RootView: View {
                 .buttonStyle(PeloraButtonStyle())
                 .disabled(model.document.takes.isEmpty)
                 .accessibilityLabel("Save")
-                Button("New Take") { model.showRecorder = true }
-                    .buttonStyle(PeloraButtonStyle(kind: .primary))
-                    .accessibilityLabel("New Take")
                 Button("Export") { model.showExporter = true }
-                    .buttonStyle(PeloraButtonStyle())
+                    .buttonStyle(PeloraButtonStyle(kind: .primary))
                     .disabled(model.document.takes.isEmpty)
                     .accessibilityLabel("Export")
             }

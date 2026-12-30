@@ -56,8 +56,8 @@ final class AppAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         try? await stream?.stopCapture()
         stream = nil
         let snapshot = snapshotWriter()
-        snapshot.input?.markAsFinished()
-        if snapshot.started, let writer = snapshot.writer {
+        if snapshot.started, let writer = snapshot.writer, writer.status == .writing {
+            snapshot.input?.markAsFinished()
             await AssetWriterSupport.finish(writer)
         }
         clear()

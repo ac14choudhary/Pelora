@@ -15,13 +15,16 @@ public struct CursorSample: Equatable, Sendable, Codable {
     public var rightDown: Bool
     /// System cursor shown while recording, when Pelora could read it.
     public var kind: CursorKind?
+    /// Missing in older projects. Outside points must not stick to the nearest edge.
+    public var outsideCapture: Bool?
 
-    public init(time: Double, position: Vec2, leftDown: Bool = false, rightDown: Bool = false, kind: CursorKind? = nil) {
+    public init(time: Double, position: Vec2, leftDown: Bool = false, rightDown: Bool = false, kind: CursorKind? = nil, outsideCapture: Bool? = nil) {
         self.time = time
         self.position = position
         self.leftDown = leftDown
         self.rightDown = rightDown
         self.kind = kind
+        self.outsideCapture = outsideCapture
     }
 
     public var isDragging: Bool { leftDown || rightDown }
@@ -83,6 +86,11 @@ public struct CursorTrack: Equatable, Sendable, Codable {
         self.keys = keys.sorted { $0.time < $1.time }
     }
 
+    /// Old recordings with a failed event tap only contain the startup sample.
+    public var hasPointerTrack: Bool {
+        samples.count > 1 || (!samples.isEmpty && !clicks.isEmpty)
+    }
+
     public var duration: Double {
         max(samples.last?.time ?? 0, clicks.last?.time ?? 0, keys.last?.time ?? 0)
     }
@@ -114,7 +122,8 @@ public struct CursorTrack: Equatable, Sendable, Codable {
             position: Vec2.lerp(a.position, b.position, t),
             leftDown: t < 0.5 ? a.leftDown : b.leftDown,
             rightDown: t < 0.5 ? a.rightDown : b.rightDown,
-            kind: t < 0.5 ? a.kind : b.kind
+            kind: t < 0.5 ? a.kind : b.kind,
+            outsideCapture: t < 0.5 ? a.outsideCapture : b.outsideCapture
         )
     }
 

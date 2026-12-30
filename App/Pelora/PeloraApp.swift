@@ -9,21 +9,18 @@ struct PeloraApp: App {
         WindowGroup("Pelora") {
             RootView(model: model)
                 .preferredColorScheme(.light)
-                .frame(minWidth: 980, minHeight: 640)
-                .onAppear {
-                    model.bootstrap()
-                    DispatchQueue.main.async {
-                        fitWindowToVisibleScreen()
-                    }
-                }
+                .frame(minWidth: model.usesLauncher ? 556 : 980, minHeight: model.usesLauncher ? 510 : 640)
+                .background(WindowSizerView(model: model, compact: model.usesLauncher))
+                .onAppear { model.bootstrap() }
                 .onOpenURL { url in
                     model.handleOpenURL(url)
                 }
         }
-        .defaultSize(width: 1260, height: 760)
+        .defaultSize(width: 556, height: 600)
+        .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("New Take…") { model.showRecorder = true }
+                Button("Record Screen…") { model.presentRecorder() }
                     .keyboardShortcut("n")
                 Button("Open Film…") { model.openProject() }
                     .keyboardShortcut("o")
@@ -57,6 +54,7 @@ struct PeloraApp: App {
             CommandGroup(after: .sidebar) {
                 Button(model.isPlaying ? "Pause" : "Play") { model.togglePlayback() }
                     .keyboardShortcut(.space, modifiers: [])
+                    .disabled(model.usesLauncher)
                 Button("Find a Command…") { model.showCommandMenu = true }
                     .keyboardShortcut("k")
                 Button("Speaker Notes") {
@@ -67,7 +65,7 @@ struct PeloraApp: App {
                     .keyboardShortcut("/", modifiers: [.command])
             }
             CommandMenu("Take") {
-                Button("New Take…") { model.showRecorder = true }
+                Button("Record Screen…") { model.presentRecorder() }
                 Button(model.isPaused ? "Resume Take" : "Pause Take") { model.togglePause() }
                     .disabled(!model.isRecording)
                 Button("Finish Take") {
@@ -85,9 +83,9 @@ struct PeloraApp: App {
             CommandMenu("Export") {
                 Button("Export Film…") { model.showExporter = true }
                     .keyboardShortcut("e")
-                    .disabled(model.document.takes.isEmpty)
+                    .disabled(model.usesLauncher || model.busy)
                 Button("Copy This Frame") { model.copyCurrentFrame() }
-                    .disabled(model.document.takes.isEmpty)
+                    .disabled(model.usesLauncher || model.busy)
                 Button("Save Captions…") { model.exportCaptions() }
                     .disabled(model.document.captions.isEmpty)
             }
@@ -98,34 +96,67 @@ struct PeloraApp: App {
         }
 
         MenuBarExtra("Pelora", systemImage: model.isRecording ? "record.circle.fill" : "record.circle") {
-            Button(model.isRecording ? "Finish Take" : "New Take…") {
+            Button(model.isRecording ? "Finish Take" : "Record Screen…") {
                 if model.isRecording {
                     Task { await model.finishRecording() }
                 } else {
-                    model.showRecorder = true
+                    model.presentRecorder()
                 }
             }
             Button(model.isPaused ? "Resume" : "Pause") {
                 model.togglePause()
             }
             .disabled(!model.isRecording)
+            if model.isRecording {
+                Button(model.recordingBarVisible ? "Hide recording controls" : "Show recording controls") {
+                    model.setRecordingBarVisible(!model.recordingBarVisible)
+                }
+                .disabled(!model.canShowRecordingBar)
+            }
             Divider()
             Button("Open Film…") { model.openProject() }
             Button("Export…") { model.showExporter = true }
-                .disabled(model.document.takes.isEmpty)
+                .disabled(model.usesLauncher || model.busy)
         }
     }
 }
 
-@MainActor
-private func fitWindowToVisibleScreen() {
-    guard let window = NSApp.windows.first(where: { $0.isVisible && $0.title == "Pelora" }) ?? NSApp.windows.first,
-          let screen = window.screen ?? NSScreen.main else { return }
-    let visible = screen.visibleFrame.insetBy(dx: 12, dy: 12)
-    var frame = window.frame
-    frame.size.width = min(max(visible.width, 980), visible.width)
-    frame.size.height = min(max(visible.height, 640), visible.height)
-    frame.origin.x = visible.midX - frame.width / 2
-    frame.origin.y = visible.midY - frame.height / 2
-    window.setFrame(frame, display: true)
+private struct WindowSizerView: NSViewRepresentable {
+    let model: AppModel
+    let compact: Bool
+
+    func makeNSView(context: Context) -> Host { Host() }
+    func updateNSView(_ view: Host, context: Context) {
+        view.model = model
+        view.compact = compact
+        DispatchQueue.main.async { view.resizeIfNeeded() }
+    }
+
+    final class Host: NSView {
+        weak var model: AppModel?
+        var compact = true
+        var previous: Bool?
+        var editorFrame: NSRect?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            resizeIfNeeded()
+        }
+        func resizeIfNeeded() {
+            guard let window, previous != compact, let screen = window.screen ?? NSScreen.main else { return }
+            model?.mainWindow = window
+            if previous == false { editorFrame = window.frame }
+            previous = compact
+            guard !window.styleMask.contains(.fullScreen) else { return }
+            let visible = screen.visibleFrame.insetBy(dx: 8, dy: 8)
+            let size = compact ? CGSize(width: 556, height: 600) : CGSize(width: 1260, height: 760)
+            var frame = window.frameRect(forContentRect: CGRect(origin: .zero, size: size))
+            frame.origin = CGPoint(x: visible.midX - frame.width / 2, y: visible.midY - frame.height / 2)
+            if !compact, let editorFrame { frame = editorFrame }
+            frame.size.width = min(frame.width, visible.width)
+            frame.size.height = min(frame.height, visible.height)
+            frame.origin.x = min(max(frame.minX, visible.minX), visible.maxX - frame.width)
+            frame.origin.y = min(max(frame.minY, visible.minY), visible.maxY - frame.height)
+            window.setFrame(frame.integral, display: true)
+        }
+    }
 }

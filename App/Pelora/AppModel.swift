@@ -1,4 +1,5 @@
 import AppKit
+import QuartzCore
 import AVFoundation
 import Foundation
 import PeloraCore
@@ -10,6 +11,11 @@ import UniformTypeIdentifiers
 @Observable
 final class AppModel {
     static let shared = AppModel()
+    private let persistsPreferences: Bool
+
+    init(persistsPreferences: Bool = true) {
+        self.persistsPreferences = persistsPreferences
+    }
 
     var document = ProjectDocument(name: "Untitled film")
     var projectURL: URL?
@@ -19,6 +25,19 @@ final class AppModel {
     var selectedZoomID: UUID?
     var statusMessage = "Ready to record a take."
     var isRecording = false
+    var showRecordingControls = true
+    private(set) var recordingBarVisible = false
+    var canShowRecordingBar: Bool { isRecording && capture.canShowOverlays }
+
+    func setRecordingBarVisible(_ visible: Bool) {
+        recordingBarVisible = visible && canShowRecordingBar
+        if recordingBarVisible {
+            RecordingHUD.shared.show(model: self)
+        } else {
+            RecordingHUD.shared.hide()
+        }
+    }
+
     var isPaused = false
     var elapsed: Double = 0
     var exportProgress: Double = 0
@@ -37,7 +56,27 @@ final class AppModel {
     var showCommandMenu = false
     var commandQuery = ""
     var waveform: [Float] = []
-    var timelineZoom = 1.0
+    var inspector = InspectorTab.frame
+    var isStarting = false
+    var isStopping = false
+    weak var mainWindow: NSWindow?
+    var usesLauncher: Bool { document.takes.isEmpty || showRecorder || isRecording || isStarting }
+    var busy: Bool { isStarting || isRecording || isStopping || isExporting }
+
+    func presentRecorder() {
+        guard !busy else { return }
+        stopPlayback()
+        lastError = nil
+        showRecorder = true
+        mainWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private func returnToWindow() {
+        mainWindow?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     var selectedLayoutID: UUID?
     var lastRecordingOptions: RecordingOptions?
     var recoveredTakeMessage: String?
@@ -55,7 +94,9 @@ final class AppModel {
     private var redoStack: [ProjectDocument] = []
     let hotkeys = HotkeyCenter()
     private var recordTimer: Timer?
+    @ObservationIgnored private var displayLink: CADisplayLink?
     private var playTimer: Timer?
+    @ObservationIgnored private var lastPlaybackTick: TimeInterval = 0
 
     var selectedClip: Clip? {
         document.timeline.clips.first { $0.id == selectedClipID }
@@ -68,7 +109,7 @@ final class AppModel {
                 if self.isRecording {
                     await self.finishRecording()
                 } else {
-                    self.showRecorder = true
+                    self.presentRecorder()
                 }
             }
         }
@@ -98,6 +139,7 @@ final class AppModel {
     }
 
     func undo() {
+        guard !busy else { return }
         guard let previous = undoStack.popLast() else { return }
         redoStack.append(document)
         document = previous
@@ -105,6 +147,7 @@ final class AppModel {
     }
 
     func redo() {
+        guard !busy else { return }
         guard let next = redoStack.popLast() else { return }
         undoStack.append(document)
         document = next
@@ -143,7 +186,9 @@ final class AppModel {
 
     func startRecording(_ options: RecordingOptions) async {
         lastError = nil
-        guard !isRecording else { return }
+        guard !busy else { return }
+        isStarting = true
+        defer { isStarting = false }
         if !PermissionCenter.screenRecordingGranted() {
             PermissionCenter.requestScreenRecording()
             showRecorder = false
@@ -151,8 +196,7 @@ final class AppModel {
             return
         }
         if !PermissionCenter.accessibilityGranted() {
-            PermissionCenter.requestAccessibility()
-            statusMessage = "Allow Accessibility so pointer motion can be stored separately from the picture."
+            statusMessage = "Recording without cursor effects."
         }
         var options = options
         if options.microphone {
@@ -175,14 +219,16 @@ final class AppModel {
         }
         do {
             let project = try ensureProject()
-            RecordingHUD.shared.show(model: self)
+            mainWindow?.orderOut(nil)
             lastRecordingOptions = options
             try await capture.start(options, into: project)
+            elapsed = 0
             isRecording = true
-            if showNotes { SpeakerNotesPanel.shared.show(model: self) }
+            setRecordingBarVisible(showRecordingControls)
+            if showNotes && capture.canShowOverlays { SpeakerNotesPanel.shared.show(model: self) }
             isPaused = false
             showRecorder = false
-            statusMessage = "Recording. The pointer is stored separately from the picture."
+            statusMessage = capture.recordsSystemPointer ? "Recording with the Mac pointer in the video." : "Recording."
             recordTimer = Timer.scheduledTimer(withTimeInterval: 0.2, repeats: true) { [weak self] _ in
                 Task { @MainActor in
                     self?.elapsed = self?.capture.elapsed ?? 0
@@ -190,7 +236,8 @@ final class AppModel {
                 }
             }
         } catch {
-            RecordingHUD.shared.hide()
+            returnToWindow()
+            setRecordingBarVisible(false)
             lastError = error.localizedDescription
             statusMessage = error.localizedDescription
         }
@@ -210,46 +257,63 @@ final class AppModel {
     }
 
     func finishRecording() async {
-        guard isRecording else { return }
+        guard isRecording, !isStopping else { return }
+        isStopping = true
+        defer {
+            isStopping = false
+            isPaused = false
+            SpeakerNotesPanel.shared.hide()
+            returnToWindow()
+        }
         recordTimer?.invalidate()
         recordTimer = nil
         do {
             let index = document.takes.count + 1
             let finished = try await capture.stop(name: "Take \(index)")
             document.appendTake(finished.take)
+            inspector = .frame
             selectedClipID = document.timeline.clips.last?.id
             playhead = max(0, document.timeline.outputDuration - finished.take.duration)
             isRecording = false
             isPaused = false
-            RecordingHUD.shared.hide()
+            setRecordingBarVisible(false)
             SpeakerNotesPanel.shared.hide()
             if let take = document.takes.last {
                 document.style.aspect = AutoAspect.nearest(width: take.pixelWidth, height: take.pixelHeight)
             }
-            statusMessage = "Take \(index) is on the film. Zooms were planned from clicks and typing."
+            statusMessage = capture.recordsSystemPointer
+                ? "Recorded the Mac pointer in the video. Allow Accessibility for editable cursor effects."
+                : "Take \(index) added to the timeline."
             try save()
             refreshWaveform()
         } catch {
             lastError = error.localizedDescription
             isRecording = false
-            RecordingHUD.shared.hide()
+            setRecordingBarVisible(false)
         }
     }
 
     func discardRecording() async {
-        guard isRecording else { return }
+        guard isRecording, !isStopping else { return }
+        isStopping = true
+        defer {
+            isStopping = false
+            isPaused = false
+            SpeakerNotesPanel.shared.hide()
+            returnToWindow()
+        }
         recordTimer?.invalidate()
         recordTimer = nil
         _ = try? await capture.stop(name: "Discarded")
         isRecording = false
         isPaused = false
-        RecordingHUD.shared.hide()
+        setRecordingBarVisible(false)
         SpeakerNotesPanel.shared.hide()
         statusMessage = "Take discarded."
     }
 
     func restartRecording() async {
-        guard let options = lastRecordingOptions else { return }
+        guard !isStopping, isRecording, let options = lastRecordingOptions else { return }
         await discardRecording()
         await startRecording(options)
     }
@@ -276,11 +340,12 @@ final class AppModel {
             try? FileManager.default.copyItem(at: manifest, to: backup)
         }
         try ProjectPackage.write(document, to: url)
-        persistLastLook()
+        if persistsPreferences { persistLastLook() }
         rememberRecent(url)
     }
 
     func openProject() {
+        guard !busy else { return }
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
@@ -289,6 +354,12 @@ final class AppModel {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             document = try ProjectPackage.read(from: url)
+            stopPlayback()
+            undoStack.removeAll()
+            redoStack.removeAll()
+            inspector = .frame
+            showRecorder = false
+            lastError = nil
             projectURL = url
             selectedClipID = document.timeline.clips.first?.id
             playhead = min(document.resolvedFinish.playhead, document.timeline.outputDuration)
@@ -301,6 +372,7 @@ final class AppModel {
     }
 
     func splitAtPlayhead() {
+        guard !busy else { return }
         checkpoint()
         if let id = document.timeline.split(atOutputTime: playhead) {
             selectedClipID = id
@@ -333,6 +405,7 @@ final class AppModel {
     }
 
     func togglePlayback() {
+        guard !busy else { return }
         if isPlaying {
             stopPlayback()
             return
@@ -342,19 +415,38 @@ final class AppModel {
             playhead = 0
         }
         isPlaying = true
-        playTimer = Timer.scheduledTimer(withTimeInterval: 1.0 / 30.0, repeats: true) { [weak self] _ in
-            Task { @MainActor in
-                guard let self, self.isPlaying else { return }
-                self.playhead += 1.0 / 30.0
-                if self.playhead >= self.document.timeline.outputDuration {
-                    self.playhead = self.document.timeline.outputDuration
-                    self.stopPlayback()
-                }
-            }
+        lastPlaybackTick = CACurrentMediaTime()
+        if let window = mainWindow {
+            let link = window.displayLink(target: self, selector: #selector(displayTick(_:)))
+            link.preferredFrameRateRange = CAFrameRateRange(minimum: 60, maximum: 60, preferred: 60)
+            displayLink = link
+            link.add(to: .main, forMode: .common)
+            return
         }
+        // Headless rendering tests do not own a window.
+        let timer = Timer(timeInterval: 1.0 / 60, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            MainActor.assumeIsolated { self.advancePlayback(to: CACurrentMediaTime()) }
+        }
+        playTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    @objc private func displayTick(_ link: CADisplayLink) {
+        advancePlayback(to: link.targetTimestamp)
+    }
+
+    private func advancePlayback(to now: TimeInterval) {
+        guard isPlaying, now > lastPlaybackTick else { return }
+        let end = document.timeline.outputDuration
+        playhead = min(end, playhead + (now - lastPlaybackTick))
+        lastPlaybackTick = now
+        if playhead >= end { stopPlayback() }
     }
 
     func stopPlayback() {
+        displayLink?.invalidate()
+        displayLink = nil
         isPlaying = false
         playTimer?.invalidate()
         playTimer = nil
@@ -367,17 +459,20 @@ final class AppModel {
         panel.canChooseDirectories = false
         panel.message = "Choose a backdrop image."
         guard panel.runModal() == .OK, let source = panel.url else { return }
+        guard NSImage(contentsOf: source)?.isValid == true else {
+            lastError = "Pelora couldn’t read this image. Try another file."
+            return
+        }
         do {
             let project = try ensureProject()
             let folder = project.appendingPathComponent("backgrounds", isDirectory: true)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let destination = folder.appendingPathComponent(source.lastPathComponent)
-            if FileManager.default.fileExists(atPath: destination.path) {
-                try FileManager.default.removeItem(at: destination)
-            }
+            let name = UUID().uuidString + "." + source.pathExtension
+            let destination = folder.appendingPathComponent(name)
             try FileManager.default.copyItem(at: source, to: destination)
+            checkpoint()
             document.style.background.kind = .image
-            document.style.background.imageFile = "backgrounds/\(source.lastPathComponent)"
+            document.style.background.imageFile = "backgrounds/\(name)"
             statusMessage = "Backdrop image added."
         } catch {
             lastError = error.localizedDescription
@@ -391,7 +486,9 @@ final class AppModel {
     }
 
     func addManualZoom() {
+        guard !busy else { return }
         guard let moment = document.timeline.locate(outputTime: playhead) else { return }
+        guard moment.clip.sourceEnd - moment.sourceTime > 0.1 else { return }
         checkpoint()
         let zoom = ZoomSegment(
             takeID: moment.clip.takeID,
@@ -404,6 +501,7 @@ final class AppModel {
         )
         document.zooms.append(zoom)
         selectedZoomID = zoom.id
+        inspector = .zoom
     }
 
     func deleteCaptionAndCut(_ cue: CaptionCue) {
@@ -448,6 +546,7 @@ final class AppModel {
     }
 
     func exportFilm() async {
+        stopPlayback()
         guard let projectURL else { return }
         let panel = NSSavePanel()
         panel.canCreateDirectories = true
@@ -502,6 +601,7 @@ final class AppModel {
     }
 
     func importVideo() {
+        guard !busy else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie]
         panel.allowsMultipleSelection = false
@@ -529,6 +629,9 @@ final class AppModel {
                     screenFile: "takes/\(takeID.uuidString)/screen.mov"
                 )
                 document.appendTake(take)
+                inspector = .frame
+                showRecorder = false
+                lastError = nil
                 selectedClipID = document.timeline.clips.last?.id
                 statusMessage = "Imported \(take.name). This take has no pointer track."
                 try save()
@@ -796,8 +899,15 @@ final class AppModel {
     }
 
     func openRecent(_ url: URL) {
+        guard !busy else { return }
         do {
             document = try ProjectPackage.read(from: url)
+            stopPlayback()
+            undoStack.removeAll()
+            redoStack.removeAll()
+            inspector = .frame
+            showRecorder = false
+            lastError = nil
             projectURL = url
             selectedClipID = document.timeline.clips.first?.id
             playhead = min(document.resolvedFinish.playhead, document.timeline.outputDuration)
@@ -821,6 +931,7 @@ final class AppModel {
         recentProjects.removeAll { $0 == url }
         recentProjects.insert(url, at: 0)
         if recentProjects.count > 8 { recentProjects = Array(recentProjects.prefix(8)) }
+        guard persistsPreferences else { return }
         UserDefaults.standard.set(recentProjects.map(\.path), forKey: "pelora.recent")
     }
 
@@ -910,6 +1021,7 @@ final class AppModel {
             lastError = "Use a six-digit color such as #C46A3A."
             return
         }
+        checkpoint()
         document.style.background.kind = .solid
         document.style.background.solid = color
         lastError = nil
@@ -967,21 +1079,22 @@ final class AppModel {
         }
     }
 
-    func resizeSelectedWindow(width: Double, height: Double) {
+    func resizeSelectedWindow(_ window: SCWindow, width: Double, height: Double) {
         // Window sizing uses Accessibility. If it is unavailable, the take still records the current size.
         guard PermissionCenter.accessibilityGranted() else {
             statusMessage = "Allow Accessibility to resize the window before recording."
             return
         }
         statusMessage = "Window size \(Int(width))×\(Int(height)) will be used if the app allows it."
-        WindowSizer.resizeFrontWindow(width: width, height: height)
+        lastError = WindowSizer.resize(window, width: width, height: height)
+            ? nil : "Could not resize this window. Try resizing it directly in its app."
     }
 
     func handleOpenURL(_ url: URL) {
         guard url.scheme == "pelora" else { return }
         switch url.host {
         case "record":
-            showRecorder = true
+            presentRecorder()
         case "open":
             openProject()
         default:
@@ -1042,6 +1155,9 @@ final class AppModel {
             )
             if document.take(id: takeID) == nil {
                 document.appendTake(take)
+                inspector = .frame
+                showRecorder = false
+                lastError = nil
             }
             try? FileManager.default.removeItem(at: marker)
             try? save()
@@ -1051,8 +1167,8 @@ final class AppModel {
         statusMessage = "No interrupted take was found in this film."
     }
 
-    private func lastLookURL() -> URL {
-        presetURL().deletingLastPathComponent().appendingPathComponent("last-look.json")
+    private func lastLookURL(legacy: Bool = false) -> URL {
+        presetURL().deletingLastPathComponent().appendingPathComponent(legacy ? "last-look.json" : "last-look-v2.json")
     }
 
     private func persistLastLook() {
@@ -1068,10 +1184,17 @@ final class AppModel {
     }
 
     private func applyLastLookIfEmpty() {
+        let legacy = !FileManager.default.fileExists(atPath: lastLookURL().path)
         guard document.takes.isEmpty,
-              let data = try? Data(contentsOf: lastLookURL()),
+              let data = try? Data(contentsOf: lastLookURL(legacy: legacy)),
               let preset = try? JSONDecoder().decode(LookPreset.self, from: data) else { return }
         document.style = preset.style
+        // Keep deliberate choices. Retire the low-margin Linen setup from the old launcher.
+        if preset.style.background.kind == .image ||
+            (legacy && preset.style.background.kind == .generated && preset.style.background.generatedID == "linen" && preset.style.padding <= 0.08) {
+            document.style.background = BackgroundStyle()
+            document.style.padding = StageStyle().padding
+        }
         document.cursorStyle = preset.cursorStyle
         document.finish = preset.finish
         document.export = preset.export

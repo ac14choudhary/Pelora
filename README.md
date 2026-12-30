@@ -1,6 +1,6 @@
 # Pelora
 
-Pelora is a native macOS app for recording a screen and finishing the film afterwards. It captures the picture with the system pointer left out, stores pointer motion and clicks as their own track, and draws the smoothed pointer, zooms, and framing when you preview or export. Several takes can live in one film.
+Pelora is a native macOS app for recording a screen and finishing the film afterwards. With Accessibility access it saves cursor motion and clicks separately, then draws the pointer and zooms during preview and export. Without that access the system pointer is part of the video. Several takes can live in one film.
 
 The interface, name, and artwork are original. Pelora runs on macOS 14 or later and is written in Swift and SwiftUI.
 
@@ -12,6 +12,15 @@ The interface, name, and artwork are original. Pelora runs on macOS 14 or later 
 4. Add another take to the same film, reorder clips, and export MP4, MOV, GIF, or ProRes.
 
 Projects are saved as `.pelora` packages under `~/Movies/Pelora`.
+
+## Recording controls and editing
+
+- Drag the six dots on the left of the floating bar to move it. The eye icon hides it for the current take. Click Pelora’s menu bar icon and choose **Show recording controls** to restore it. To start without the bar, turn off **Recording options → Show floating controls**.
+- The bar, notes and launcher are excluded from new screen and area captures. Window capture records only the selected window. If macOS cannot confirm that the recorder can be excluded, the floating controls stay hidden. Use the menu bar or **⌃⌥⌘R** to finish.
+- After recording, **Canvas** opens on the right. Choose a gallery thumbnail, solid color, two-color gradient or local image. Use the 12% margin preset to try the new framing on existing films. Save the film to keep edits.
+- **Zoom** adjusts transitions and automatic magnification. Click a zoom on the timeline to change its timing or focus. Turn off **Follow pointer** to position the focus manually. **Rebuild automatic zooms** uses the selected take’s recorded clicks and typing and keeps manual zooms.
+- Choose **MP4** or **MOV** and **60 fps** for smooth motion. The editor targets 60 Hz and uses a smaller preview during playback. Export uses the resolution selected in the export sheet.
+- The right sidebar also groups clip edits and annotations under **Clip**, cursor styling under **Pointer**, and webcam placement under **Camera**. **Audio**, **Captions** and **Privacy** each have their own tab. Keyboard shortcut overlays are under **Captions**.
 
 ## Build and run on a Mac
 
@@ -45,7 +54,7 @@ On the first take, allow:
 
 | Permission | Why Pelora asks |
 | --- | --- |
-| Screen Recording | Capture the display, window, area, or USB device. The system pointer is not drawn into the movie. |
+| Screen Recording | Capture the display, window, area, or USB device. |
 | Accessibility | Read pointer motion, clicks, and shortcut chords so they can be redrawn later. Shortcuts themselves do not need this permission. |
 | Microphone | Record narration as its own track. |
 | Camera | Record the camera as its own picture. |
@@ -68,7 +77,7 @@ The menu bar item can start, pause, finish, open, and export. The menu bar also 
 ## How a film is put together
 
 ```
-Capture          ScreenCaptureKit at the display’s native pixel size, system pointer hidden
+Capture          ScreenCaptureKit at native pixel size, with a separate pointer track when available
 Input            Pointer samples, clicks, shortcut labels
 Project          One package, many takes, editable timeline
 Motion           Smoothed pointer and zoom camera

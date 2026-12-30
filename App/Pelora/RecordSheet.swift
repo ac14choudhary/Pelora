@@ -5,14 +5,13 @@ import SwiftUI
 
 struct RecordSheet: View {
     @Bindable var model: AppModel
-    @Environment(\.dismiss) private var dismiss
 
     @State private var mode = RecordMode.display
     @State private var displayID: CGDirectDisplayID = CGMainDisplayID()
     @State private var windowID: CGWindowID = 0
     @State private var deviceID = ""
     @State private var devices: [AVCaptureDevice] = []
-    @State private var microphone = true
+    @State private var microphone = false
     @State private var systemAudio = true
     @State private var camera = false
     @State private var countdown = 3
@@ -33,183 +32,340 @@ struct RecordSheet: View {
     @State private var windowWidth = 1280.0
     @State private var windowHeight = 800.0
 
+    @State private var advanced = false
+    @State private var screen = false
+    @State private var pointer = false
+    @State private var mic = AVCaptureDevice.authorizationStatus(for: .audio)
+    @State private var video = AVCaptureDevice.authorizationStatus(for: .video)
+    @State private var loading = false
+    @State private var requested = false
+    @State private var picking = false
+
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("New take")
-                    .font(PeloraTheme.title)
-                    .foregroundStyle(PeloraTheme.ink)
-                Text("Pelora records the picture without the pointer, then draws the pointer back from its own track.")
-                    .font(PeloraTheme.body)
-                    .foregroundStyle(PeloraTheme.mute)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 24)
-            .padding(.top, 24)
-            .padding(.bottom, 12)
-
-            ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                PeloraSegmented(
-                    title: "What to record",
-                    selection: $mode,
-                    options: [
-                        (.display, "Display"),
-                        (.window, "Window"),
-                        (.area, "Area"),
-                        (.device, "Device")
-                    ]
-                )
-
-                if mode == .display {
-                    if model.displays.isEmpty {
-                        Text("No display is available yet. Allow Screen Recording, then open this sheet again.")
-                            .font(PeloraTheme.label)
-                            .foregroundStyle(PeloraTheme.mute)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        PeloraMenu(
-                            title: "Display",
-                            selection: $displayID,
-                            options: model.displays.map { ($0.displayID, "Display \($0.displayID)") }
-                        )
-                    }
-                }
-
-                if mode == .area {
-                    KitCheckbox(title: "Use a typed size", isOn: $useTypedArea)
-                    if useTypedArea {
-                        PeloraStepper(title: "Width", value: $areaWidth, range: 320...3840, step: 20)
-                        PeloraStepper(title: "Height", value: $areaHeight, range: 240...2160, step: 20)
-                    }
-                }
-
-                if mode == .window {
-                    PeloraStepper(title: "Width", value: $windowWidth, range: 480...3840, step: 20)
-                    PeloraStepper(title: "Height", value: $windowHeight, range: 320...2160, step: 20)
-                    Button("Resize the chosen window") {
-                        model.resizeSelectedWindow(width: windowWidth, height: windowHeight)
-                    }
-                    .buttonStyle(PeloraButtonStyle())
-                    if model.windows.isEmpty {
-                        Text("No window is available yet. Allow Screen Recording, then open this sheet again.")
-                            .font(PeloraTheme.label)
-                            .foregroundStyle(PeloraTheme.mute)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        PeloraMenu(
-                            title: "Window",
-                            selection: $windowID,
-                            options: model.windows.map { ($0.windowID, $0.title ?? "Window") }
-                        )
-                    }
-                }
-
-                if mode == .device {
-                    if devices.isEmpty {
-                        Text("Connect an iPhone or iPad with a cable. Pelora records the device picture. Taps are not stored, so this take has no pointer track.")
-                            .font(PeloraTheme.label)
-                            .foregroundStyle(PeloraTheme.mute)
-                            .fixedSize(horizontal: false, vertical: true)
-                    } else {
-                        PeloraMenu(
-                            title: "Device",
-                            selection: $deviceID,
-                            options: devices.map { ($0.uniqueID, $0.localizedName) }
-                        )
-                    }
-                }
-
-                PeloraToggle(title: "Microphone", isOn: $microphone)
-                if microphone, !microphones.isEmpty {
-                    PeloraMenu(
-                        title: "Microphone",
-                        selection: $microphoneID,
-                        options: microphones.map { ($0.uniqueID, $0.localizedName) }
-                    )
-                    PeloraToggle(title: "Stereo microphone", isOn: $stereo)
-                    Text(String(format: "Level %.0f%%", model.micLevel * 100))
-                        .font(PeloraTheme.caption)
-                        .foregroundStyle(PeloraTheme.mute)
-                }
-                PeloraToggle(title: "Sound from this Mac", isOn: $systemAudio)
-                if systemAudio, !audioApps.isEmpty {
-                    PeloraMenu(
-                        title: "Sound from",
-                        selection: $audioApp,
-                        options: [("", "Every app")] + audioApps.map { ($0.bundleIdentifier, $0.applicationName) }
-                    )
-                }
-                PeloraToggle(title: "Camera", isOn: $camera)
-                if camera {
-                    if !cameras.isEmpty {
-                        PeloraMenu(
-                            title: "Camera",
-                            selection: $cameraID,
-                            options: cameras.map { ($0.uniqueID, $0.localizedName) }
-                        )
-                    }
-                    PeloraMenu(
-                        title: "Camera size",
-                        selection: $cameraHeight,
-                        options: [(720, "720p"), (1080, "1080p"), (2160, "4K")]
-                    )
-                }
-                PeloraToggle(title: "Hide desktop icons", isOn: $hideDesktop)
-                PeloraToggle(title: "Leave notifications out", isOn: $excludeNotifications)
-                PeloraToggle(title: "Show talking points", isOn: $showNotes)
-                PeloraStepperInt(title: "Countdown", value: $countdown, range: 0...5)
-            }
-            .padding(.horizontal, 24)
-            .padding(.bottom, 8)
-            }
-            HStack {
-                Button("Cancel") { dismiss() }
-                    .buttonStyle(PeloraButtonStyle())
+            HStack(spacing: 10) {
+                Image(systemName: "record.circle.fill").font(.system(size: 23)).foregroundStyle(PeloraTheme.clayInk)
+                Text("Record Screen").font(PeloraTheme.title)
                 Spacer()
-                Button("Start take") {
-                    Task { await start() }
+                if model.document.takes.isEmpty {
+                    Button("Open film") { model.openProject() }
+                    Button("Import video") { model.importVideo() }
+                } else {
+                    Button("Back to editor") { model.showRecorder = false }.keyboardShortcut(.cancelAction)
                 }
-                .buttonStyle(PeloraButtonStyle(kind: .primary, size: .lg))
-                .keyboardShortcut(.defaultAction)
-                .disabled(!canStart)
-                .accessibilityLabel("Start take")
             }
-            .padding(.horizontal, 24)
-            .padding(.top, 8)
-            .padding(.bottom, 20)
+            .buttonStyle(PeloraButtonStyle(kind: .quiet))
+            .frame(height: 40).padding(.horizontal, 24).padding(.top, 16).padding(.bottom, 12)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    HStack(spacing: 8) {
+                        source(.display, "Display", "display")
+                        source(.window, "Window", "macwindow")
+                        source(.area, "Area", "viewfinder")
+                        source(.device, "Device", "iphone")
+                    }
+                    target
+                    VStack(spacing: 0) {
+                        input("Microphone", "mic", $microphone)
+                        Divider()
+                        input("Mac audio", "speaker.wave.2", $systemAudio)
+                            .disabled(mode == .device)
+                        Divider()
+                        input("Camera", "video", $camera)
+                    }
+                    .padding(.horizontal, 14).background(PeloraTheme.card, in: RoundedRectangle(cornerRadius: 12))
+                    permissions
+                    DisclosureGroup("Recording options", isExpanded: $advanced) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            optionsView
+                        }.padding(.vertical, 12)
+                    }.font(.system(size: 13, weight: .medium))
+                    if model.recoveredTakeMessage != nil {
+                        Button("Recover interrupted recording") { model.adoptRecoveredTake() }
+                    }
+
+                }.padding(.horizontal, 24).padding(.bottom, 16)
+            }
+            if let error = model.lastError {
+                Text(error).font(PeloraTheme.label).foregroundStyle(PeloraTheme.clayInk)
+                    .textSelection(.enabled).padding(.horizontal, 24).padding(.vertical, 8)
+            }
+            Divider()
+            HStack {
+                Label(countdown == 0 ? "No countdown" : "\(countdown)s countdown", systemImage: "timer")
+                    .foregroundStyle(PeloraTheme.mute)
+                Spacer()
+                Button {
+                    if !screen {
+                        requestScreen()
+                        return
+                    }
+                    Task { await start() }
+                } label: {
+                    Label(
+                        model.isStarting
+                            ? "Starting…"
+                            : !screen
+                                ? (requested ? "Open Settings" : "Allow screen recording")
+                                : (mode == .area && !useTypedArea ? "Select area" : "Start recording"),
+                        systemImage: screen ? "record.circle" : "lock.open"
+                    )
+                    .font(.system(size: 14, weight: .semibold))
+                    .padding(.horizontal, 18).frame(height: 42)
+                    .background(
+                        screen && !canStart ? PeloraTheme.mute : PeloraTheme.lagoon,
+                        in: RoundedRectangle(cornerRadius: 10)
+                    )
+                    .foregroundStyle(.white)
+                }
+                .buttonStyle(.plain).keyboardShortcut(.defaultAction)
+                .disabled(screen && !canStart)
+            }.padding(.horizontal, 24).padding(.vertical, 16).background(PeloraTheme.card)
         }
-        .frame(width: 460, height: 620)
+        .disabled(model.isStarting || picking)
+        .foregroundStyle(PeloraTheme.ink)
+        .tint(PeloraTheme.lagoon)
         .background(PeloraTheme.paper)
-        .focusEffectDisabled()
-        .task {
-            await model.refreshSources()
-            if let first = model.displays.first {
-                displayID = first.displayID
+        .task { await refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            Task { await refresh() }
+        }
+    }
+
+    private func source(_ value: RecordMode, _ title: String, _ icon: String) -> some View {
+        let active = mode == value
+        return Button {
+            mode = value
+            if value == .device { systemAudio = false }
+        } label: {
+            VStack(spacing: 6) {
+                Image(systemName: icon).font(.system(size: 20)).frame(height: 24)
+                Text(title).font(.system(size: 13, weight: .medium))
             }
-            if let first = model.windows.first {
-                windowID = first.windowID
+            .frame(maxWidth: .infinity).frame(height: 76)
+            .foregroundStyle(active ? PeloraTheme.lagoon : PeloraTheme.ink)
+            .background(
+                active ? PeloraTheme.lagoon.opacity(0.09) : PeloraTheme.card, in: RoundedRectangle(cornerRadius: 12)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 12).strokeBorder(
+                    active ? PeloraTheme.lagoon : PeloraTheme.line, lineWidth: active ? 2 : 1))
+        }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private func input(_ title: String, _ icon: String, _ value: Binding<Bool>) -> some View {
+        Toggle(isOn: value) {
+            HStack(spacing: 10) {
+                Image(systemName: icon).frame(width: 20).foregroundStyle(PeloraTheme.mute)
+                Text(title).font(.system(size: 13, weight: .medium))
+                Spacer()
+                Text(value.wrappedValue ? "On" : "Off").foregroundStyle(PeloraTheme.mute).font(.system(size: 12))
             }
-            devices = DeviceRecorder.connectedDevices()
-            if let first = devices.first {
-                deviceID = first.uniqueID
+        }.toggleStyle(.switch).frame(height: 42)
+    }
+
+    @ViewBuilder private var target: some View {
+        if mode == .device {
+            if devices.isEmpty {
+                Text("Connect an iPhone or iPad with a cable to record its screen.")
+            } else {
+                PeloraMenu(
+                    title: "Device", selection: $deviceID, options: devices.map { ($0.uniqueID, $0.localizedName) })
             }
-            microphones = MicrophoneRecorder.devices()
-            if let first = microphones.first {
-                microphoneID = first.uniqueID
+        } else if mode == .area {
+            Text(
+                useTypedArea
+                    ? "Fixed area at (40, 40) on the first display."
+                    : "Drag a rectangle after clicking Select area. Press Esc to cancel.")
+        } else if !screen {
+            Text("Allow screen recording to see available displays and windows.")
+                .font(.system(size: 13)).foregroundStyle(PeloraTheme.mute).frame(height: 24)
+        } else if loading && model.displays.isEmpty {
+            HStack {
+                ProgressView().controlSize(.small)
+                Text("Finding displays and windows…")
             }
-            cameras = WebcamRecorder.cameras()
-            if let first = cameras.first {
-                cameraID = first.uniqueID
+        } else if mode == .display {
+            if model.displays.isEmpty {
+                Button("Refresh displays") { Task { await refresh() } }
+            } else {
+                PeloraMenu(
+                    title: "Display", selection: $displayID,
+                    options: model.displays.map { d in
+                        let name =
+                            NSScreen.screens.first {
+                                ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? CGDirectDisplayID)
+                                    == d.displayID
+                            }?.localizedName ?? "Display \(d.displayID)"
+                        return (d.displayID, "\(name) · \(d.width) × \(d.height)")
+                    })
             }
-            if let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) {
-                audioApps = content.applications.filter { !$0.applicationName.isEmpty }
+        } else if model.windows.isEmpty {
+            Button("Refresh windows") { Task { await refresh() } }
+        } else {
+            PeloraMenu(
+                title: "Window", selection: $windowID,
+                options: model.windows.map {
+                    ($0.windowID, ($0.owningApplication?.applicationName ?? "App") + " — " + ($0.title ?? "Window"))
+                })
+        }
+    }
+
+    private func requestScreen() {
+        if requested {
+            PermissionCenter.openScreenRecordingSettings()
+        } else {
+            requested = true
+            PermissionCenter.requestScreenRecording()
+            Task { await refresh() }
+        }
+    }
+
+    private func settings(_ pane: String) {
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_" + pane) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    private func access(_ name: String, _ ready: Bool, _ action: String, run: @escaping () -> Void) -> some View {
+        HStack {
+            Image(systemName: ready ? "checkmark.circle.fill" : "circle")
+                .foregroundStyle(ready ? PeloraTheme.lagoon : PeloraTheme.mute)
+            Text(name)
+            Spacer()
+            if ready {
+                Text("Allowed").foregroundStyle(PeloraTheme.lagoon)
+            } else {
+                Button(action, action: run).buttonStyle(.link)
+            }
+        }.font(.system(size: 12)).frame(height: 22)
+    }
+
+    private var permissions: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Permissions").font(.system(size: 13, weight: .semibold)).frame(height: 18)
+            access("Screen recording · Required", screen, requested ? "Open Settings" : "Allow") { requestScreen() }
+            if mode != .device {
+                access("Accessibility · Editable pointer and clicks", pointer, "Open Settings") {
+                    PermissionCenter.requestAccessibility()
+                    settings("Accessibility")
+                }
+            }
+            if microphone {
+                access("Microphone", mic == .authorized, mic == .notDetermined ? "Allow" : "Open Settings") {
+                    if mic == .notDetermined {
+                        Task {
+                            _ = await PermissionCenter.requestMicrophone()
+                            await refresh()
+                        }
+                    } else {
+                        settings("Microphone")
+                    }
+                }
+            }
+            if camera {
+                access("Camera", video == .authorized, video == .notDetermined ? "Allow" : "Open Settings") {
+                    if video == .notDetermined {
+                        Task {
+                            _ = await PermissionCenter.requestCamera()
+                            await refresh()
+                        }
+                    } else {
+                        settings("Camera")
+                    }
+                }
+            }
+            if requested && !screen {
+                Text("Enable Pelora in System Settings, then quit and reopen it if prompted.").font(PeloraTheme.label)
             }
         }
     }
 
+    @ViewBuilder private var optionsView: some View {
+        if mode == .area {
+            KitCheckbox(title: "Use a typed size", isOn: $useTypedArea)
+            if useTypedArea {
+                PeloraStepper(title: "Width", value: $areaWidth, range: 320...3840, step: 20)
+                PeloraStepper(title: "Height", value: $areaHeight, range: 240...2160, step: 20)
+            }
+        }
+        if mode == .window {
+            PeloraStepper(title: "Width", value: $windowWidth, range: 480...3840, step: 20)
+            PeloraStepper(title: "Height", value: $windowHeight, range: 320...2160, step: 20)
+            Button("Resize the chosen window") {
+                guard let window = model.windows.first(where: { $0.windowID == windowID }) else { return }
+                model.resizeSelectedWindow(window, width: windowWidth, height: windowHeight)
+            }.disabled(!pointer || model.windows.isEmpty)
+        }
+        if microphone, !microphones.isEmpty {
+            PeloraMenu(
+                title: "Microphone",
+                selection: $microphoneID,
+                options: microphones.map { ($0.uniqueID, $0.localizedName) }
+            )
+            PeloraToggle(title: "Stereo microphone", isOn: $stereo)
+        }
+        if systemAudio, !audioApps.isEmpty {
+            PeloraMenu(
+                title: "Sound from",
+                selection: $audioApp,
+                options: [("", "Every app")] + audioApps.map { ($0.bundleIdentifier, $0.applicationName) }
+            )
+        }
+        if camera {
+            if !cameras.isEmpty {
+                PeloraMenu(
+                    title: "Camera",
+                    selection: $cameraID,
+                    options: cameras.map { ($0.uniqueID, $0.localizedName) }
+                )
+            }
+            PeloraMenu(
+                title: "Camera size",
+                selection: $cameraHeight,
+                options: [(720, "720p"), (1080, "1080p"), (2160, "4K")]
+            )
+        }
+        PeloraToggle(title: "Show floating controls", isOn: $model.showRecordingControls)
+        if !model.showRecordingControls {
+            Text("Use Pelora in the menu bar to pause, finish or bring back the controls.")
+                .font(PeloraTheme.label).foregroundStyle(PeloraTheme.mute).fixedSize(horizontal: false, vertical: true)
+        }
+        PeloraToggle(title: "Hide desktop icons", isOn: $hideDesktop)
+        PeloraToggle(title: "Leave notifications out", isOn: $excludeNotifications)
+        PeloraToggle(title: "Show talking points", isOn: $showNotes)
+        PeloraStepperInt(title: "Countdown", value: $countdown, range: 0...5)
+
+    }
+
+    private func refresh() async {
+        screen = PermissionCenter.screenRecordingGranted()
+        pointer = PermissionCenter.accessibilityGranted()
+        mic = AVCaptureDevice.authorizationStatus(for: .audio)
+        video = AVCaptureDevice.authorizationStatus(for: .video)
+        devices = DeviceRecorder.connectedDevices()
+        microphones = MicrophoneRecorder.devices()
+        cameras = WebcamRecorder.cameras()
+        if !devices.contains(where: { $0.uniqueID == deviceID }) { deviceID = devices.first?.uniqueID ?? "" }
+        if !microphones.contains(where: { $0.uniqueID == microphoneID }) {
+            microphoneID = microphones.first?.uniqueID ?? ""
+        }
+        if !cameras.contains(where: { $0.uniqueID == cameraID }) { cameraID = cameras.first?.uniqueID ?? "" }
+        guard screen, !model.busy else { return }
+        loading = true
+        defer { loading = false }
+        await model.refreshSources()
+        if !model.displays.contains(where: { $0.displayID == displayID }) {
+            displayID = model.displays.first?.displayID ?? 0
+        }
+        if !model.windows.contains(where: { $0.windowID == windowID }) { windowID = model.windows.first?.windowID ?? 0 }
+        if let content = try? await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true) {
+            audioApps = content.applications.filter { !$0.applicationName.isEmpty }
+        }
+    }
+
     private var canStart: Bool {
+        if microphone && mic != .authorized || camera && video != .authorized { return false }
         switch mode {
         case .display:
             return model.displays.contains { $0.displayID == displayID }
@@ -232,15 +388,21 @@ struct RecordSheet: View {
         case .device:
             target = .device(uniqueID: deviceID)
         case .area:
-            dismiss()
+            picking = true
+            defer { picking = false }
             if useTypedArea {
                 let displayID = model.displays.first?.displayID ?? CGMainDisplayID()
                 target = .area(displayID: displayID, rect: CGRect(x: 40, y: 40, width: areaWidth, height: areaHeight))
             } else {
-                guard let area = await AreaPicker.pick() else { return }
+                model.mainWindow?.orderOut(nil)
+                guard let area = await AreaPicker.pick() else {
+                    model.mainWindow?.makeKeyAndOrderFront(nil)
+                    return
+                }
                 target = .area(displayID: area.displayID, rect: area.rect)
             }
             await model.startRecording(options(target: target))
+            if !model.isRecording { model.mainWindow?.makeKeyAndOrderFront(nil) }
             return
         }
         await model.startRecording(options(target: target))

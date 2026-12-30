@@ -6,18 +6,26 @@ public struct GeneratedWallpaper: Equatable, Sendable, Identifiable {
     public var base: RGBAColor
     public var accent: RGBAColor
     public var warmth: Double
+    public var highlight: RGBAColor?
 
-    public init(id: String, name: String, base: RGBAColor, accent: RGBAColor, warmth: Double) {
+    public init(id: String, name: String, base: RGBAColor, accent: RGBAColor, warmth: Double, highlight: RGBAColor? = nil) {
         self.id = id
         self.name = name
         self.base = base
         self.accent = accent
         self.warmth = warmth
+        self.highlight = highlight
     }
 }
 
 public enum WallpaperLibrary {
     public static let all: [GeneratedWallpaper] = [
+        GeneratedWallpaper(id: "coast", name: "Coast", base: RGBAColor(r: 0.07, g: 0.21, b: 0.39),
+            accent: RGBAColor(r: 0.15, g: 0.65, b: 0.70), warmth: 0.30, highlight: RGBAColor(r: 0.95, g: 0.87, b: 0.68)),
+        GeneratedWallpaper(id: "dusk", name: "Dusk", base: RGBAColor(r: 0.18, g: 0.11, b: 0.38),
+            accent: RGBAColor(r: 0.53, g: 0.43, b: 0.89), warmth: 0.82, highlight: RGBAColor(r: 1, g: 0.65, b: 0.62)),
+        GeneratedWallpaper(id: "apricot", name: "Apricot", base: RGBAColor(r: 0.52, g: 0.11, b: 0.18),
+            accent: RGBAColor(r: 0.99, g: 0.43, b: 0.25), warmth: 0.54, highlight: RGBAColor(r: 1, g: 0.89, b: 0.66)),
         GeneratedWallpaper(
             id: "linen",
             name: "Linen",
@@ -79,7 +87,15 @@ public enum WallpaperLibrary {
                 let wave = 0.5 + 0.5 * MathSupport.sin((u * 2.4 + v * 1.3) * .pi)
                 let grain = hash(x, y) * 0.035
                 let mix = MathSupport.clamp(wave * 0.55 + v * 0.25 + paper.warmth * 0.1, 0, 1)
-                let color = blend(paper.base, paper.accent, mix)
+                let color: RGBAColor
+                if let highlight = paper.highlight {
+                    let ridge = v + 0.28 * MathSupport.sin((u + paper.warmth) * 3.9) - 0.32 * u
+                    let fold = MathSupport.clamp(0.14 + 1.4 * abs(ridge - 0.54) + 0.18 * wave, 0, 1)
+                    let tint = MathSupport.clamp((1 - v) * (0.76 + 0.32 * u) - 0.25 * wave, 0, 1)
+                    color = blend(blend(paper.base, paper.accent, fold), highlight, tint * tint)
+                } else {
+                    color = blend(paper.base, paper.accent, mix)
+                }
                 let i = (y * w + x) * 4
                 pixels[i] = byte(color.r + grain)
                 pixels[i + 1] = byte(color.g + grain * 0.6)

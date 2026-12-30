@@ -57,14 +57,14 @@ public struct ProjectDocument: Equatable, Sendable, Codable {
     public mutating func appendTake(_ take: Take) {
         takes.append(take)
         timeline.appendTake(take)
-        let planned = ZoomEngine.generate(takeID: take.id, track: take.cursor, settings: zoomSettings)
+        let planned = ZoomEngine.generate(takeID: take.id, track: take.cursor, settings: zoomSettings, duration: take.duration)
         zooms.append(contentsOf: planned)
     }
 
     public mutating func regenerateZooms(for takeID: UUID) {
         guard let take = take(id: takeID) else { return }
         zooms.removeAll { $0.takeID == takeID && $0.generated }
-        zooms.append(contentsOf: ZoomEngine.generate(takeID: takeID, track: take.cursor, settings: zoomSettings))
+        zooms.append(contentsOf: ZoomEngine.generate(takeID: takeID, track: take.cursor, settings: zoomSettings, duration: take.duration))
     }
 
     public func webcamLayout(atOutputTime time: Double) -> WebcamLayout {

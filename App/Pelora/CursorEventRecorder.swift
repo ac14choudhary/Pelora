@@ -14,35 +14,61 @@ final class CursorEventRecorder: @unchecked Sendable {
     private var runLoopSource: CFRunLoopSource?
     private var clock: RecordingClock?
     private var geometry: CaptureGeometryBox?
+    private var heartbeat: Timer?
+    private var draggingControls = false
     private var leftDown = false
     private var rightDown = false
 
-    func start(clock: RecordingClock, geometry: CaptureGeometryBox) {
-        lock.lock()
-        samples = []
-        clicks = []
-        keys = []
-        self.clock = clock
-        self.geometry = geometry
-        leftDown = false
-        rightDown = false
-        lock.unlock()
+    /// Decide before the first frame whether ScreenCaptureKit should include the
+    /// system pointer. A failed tap must never produce a single frozen sample.
+    @MainActor
+    func prepare() -> Bool {
+        guard PermissionCenter.accessibilityGranted() else { return false }
         installTap()
-        appendPointerSample()
+        guard let tap, CGEvent.tapIsEnabled(tap: tap) else {
+            _ = stop()
+            return false
+        }
+        return true
     }
 
-    func stop() -> CursorTrack {
-        if let tap {
-            CGEvent.tapEnable(tap: tap, enable: false)
+    @MainActor
+    func start(clock: RecordingClock, geometry: CaptureGeometryBox) {
+        guard tap != nil else { return }
+        self.clock = clock
+        self.geometry = geometry
+        draggingControls = false
+        leftDown = false
+        rightDown = false
+        appendPointerSample()
+        // Anchor pauses in movement so interpolation does not move the pointer
+        // across a long idle interval. The tap and timer run on the same loop.
+        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            guard let self, let tap = self.tap, CGEvent.tapIsEnabled(tap: tap) else { return }
+            self.appendPointerSample()
         }
+        heartbeat = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    @MainActor
+    func stop() -> CursorTrack {
+        heartbeat?.invalidate()
+        heartbeat = nil
+        if let tap { CGEvent.tapEnable(tap: tap, enable: false) }
         if let runLoopSource {
             CFRunLoopRemoveSource(CFRunLoopGetMain(), runLoopSource, .commonModes)
         }
         tap = nil
         runLoopSource = nil
+        clock = nil
+        geometry = nil
         lock.lock()
+        defer { lock.unlock() }
         let track = CursorTrack(samples: samples, clicks: clicks, keys: keys)
-        lock.unlock()
+        samples = []
+        clicks = []
+        keys = []
         return track
     }
 
@@ -91,7 +117,14 @@ final class CursorEventRecorder: @unchecked Sendable {
         }
     }
 
+    // Both the event tap and the heartbeat are installed on the main run loop.
+    private func overControls(_ point: CGPoint) -> Bool {
+        MainActor.assumeIsolated { RecordingHUD.shared.contains(eventPoint: point) }
+    }
+
     private func handle(type: CGEventType, event: CGEvent) {
+        if type == .leftMouseDown { draggingControls = overControls(event.location) }
+        defer { if type == .leftMouseUp { draggingControls = false } }
         guard let clock, !clock.isPaused else { return }
         switch type {
         case .leftMouseDown:
@@ -120,16 +153,18 @@ final class CursorEventRecorder: @unchecked Sendable {
     private func appendPointerSample(event: CGEvent? = nil, clock: RecordingClock? = nil) {
         let clock = clock ?? self.clock
         guard let clock, !clock.isPaused else { return }
-        let location = event?.location ?? CGEvent(source: nil)?.location ?? .zero
-        let point = normalized(location)
+        guard let location = event?.location ?? CGEvent(source: nil)?.location,
+              let bounds = geometry?.current else { return }
+        let outside = draggingControls || !CGRect(origin: bounds.origin, size: bounds.size).contains(location) || overControls(location)
+        let point = normalized(location, in: bounds)
         let time = clock.now()
         lock.lock()
-        let kind = Self.currentKind()
-        if let last = samples.last, time - last.time < 1.0 / 120.0, last.position.distance(to: point) < 0.0004, last.kind == kind {
+        let kind: CursorKind = outside ? .arrow : Self.currentKind()
+        if let last = samples.last, time - last.time < 1.0 / 120.0, last.position.distance(to: point) < 0.0004, last.kind == kind, last.leftDown == leftDown, last.rightDown == rightDown, (last.outsideCapture == true) == outside {
             lock.unlock()
             return
         }
-        samples.append(CursorSample(time: time, position: point, leftDown: leftDown, rightDown: rightDown, kind: kind))
+        samples.append(CursorSample(time: time, position: point, leftDown: leftDown, rightDown: rightDown, kind: kind, outsideCapture: outside ? true : nil))
         lock.unlock()
     }
 
@@ -152,10 +187,18 @@ final class CursorEventRecorder: @unchecked Sendable {
     }
 
     private func recordClick(button: PointerButton, isDown: Bool, event: CGEvent, clock: RecordingClock) {
+        if draggingControls || overControls(event.location) {
+            leftDown = false
+            rightDown = false
+            appendPointerSample(event: event, clock: clock)
+            return
+        }
         appendPointerSample(event: event, clock: clock)
+        guard let bounds = geometry?.current,
+              CGRect(origin: bounds.origin, size: bounds.size).contains(event.location) else { return }
         let click = ClickEvent(
             time: clock.now(),
-            position: normalized(event.location),
+            position: normalized(event.location, in: bounds),
             button: button,
             isDown: isDown
         )
@@ -180,13 +223,7 @@ final class CursorEventRecorder: @unchecked Sendable {
         lock.unlock()
     }
 
-    private func normalized(_ location: CGPoint) -> Vec2 {
-        let geometry = geometry?.current ?? CaptureGeometry(
-            origin: .zero,
-            size: CGSize(width: 1, height: 1),
-            pixelWidth: 2,
-            pixelHeight: 2
-        )
+    private func normalized(_ location: CGPoint, in geometry: CaptureGeometry) -> Vec2 {
         return CaptureMapping.normalizedPointer(
             location: Vec2(x: location.x, y: location.y),
             captureOrigin: Vec2(x: geometry.origin.x, y: geometry.origin.y),

@@ -4,7 +4,7 @@ struct ShortcutListSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     private let rows: [(String, String)] = [
-        ("New take", "⌘N"),
+        ("Record Screen", "⌘N"),
         ("Open film", "⌘O"),
         ("Save film", "⌘S"),
         ("Import video", "⇧⌘I"),

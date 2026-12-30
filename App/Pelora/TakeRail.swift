@@ -7,7 +7,7 @@ struct TakeRail: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Takes")
+            Text("Clips")
                 .font(PeloraTheme.section)
                 .foregroundStyle(PeloraTheme.mute)
                 .padding(.horizontal, 16)
@@ -49,10 +49,10 @@ struct TakeRail: View {
                     .accessibilityLabel("Move take later")
             }
             .padding(.horizontal, 12)
-            Button("Add another take") { model.showRecorder = true }
+            Button("Record Screen") { model.presentRecorder() }
                 .buttonStyle(PeloraButtonStyle(kind: .primary))
                 .padding(12)
-                .accessibilityLabel("Add another take")
+                .accessibilityLabel("Record Screen")
         }
         .background(PeloraTheme.paper)
     }
@@ -62,6 +62,7 @@ struct TakeRail: View {
         let selected = model.selectedClipID == clip.id
         let hovering = hoveringID == clip.id
         return Button {
+            model.inspector = .clip
             model.selectedClipID = clip.id
             if let index = model.document.timeline.clips.firstIndex(where: { $0.id == clip.id }) {
                 model.playhead = model.document.timeline.outputStart(ofClipAt: index)

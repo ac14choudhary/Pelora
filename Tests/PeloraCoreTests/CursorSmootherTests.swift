@@ -92,4 +92,41 @@ final class CursorSmootherTests: XCTestCase {
         XCTAssertEqual(CursorSmoother.idleOpacity(track: track, style: style, at: 1.2), 1, accuracy: 0.0001)
         XCTAssertLessThan(CursorSmoother.idleOpacity(track: track, style: style, at: 2.6), 0.2)
     }
+
+    func testFailedTrackingDoesNotLeaveAFrozenArrow() {
+        let initial = CursorSample(time: 0.29, position: Vec2(x: 0.6, y: 0.8))
+        XCTAssertFalse(CursorTrack().hasPointerTrack)
+        XCTAssertFalse(CursorTrack(samples: [initial]).hasPointerTrack)
+        let click = ClickEvent(time: 0.3, position: initial.position, button: .left, isDown: true)
+        XCTAssertTrue(CursorTrack(samples: [initial], clicks: [click]).hasPointerTrack)
+    }
+
+    func testNoLagDuringConstantMotionAndRawDrag() {
+        let samples = (0...120).map { index in
+            let t = Double(index) / 120
+            return CursorSample(time: t, position: Vec2(x: t, y: 0.5))
+        }
+        let track = CursorTrack(samples: samples)
+        for smooth in [0.0, 0.35, 0.62, 1.0] {
+            let result = CursorSmoother.render(track: track, style: CursorStyle(smoothing: smooth), at: 0.5)
+            XCTAssertEqual(result.position.x, 0.5, accuracy: 0.00001)
+        }
+        var drag = track
+        drag.samples[60].leftDown = true
+        drag.samples[60].position.x = 0.9
+        XCTAssertEqual(CursorSmoother.render(track: drag, style: CursorStyle(), at: 0.5).position.x, 0.9)
+        drag.samples[60].leftDown = false
+        XCTAssertEqual(CursorSmoother.render(track: drag, style: CursorStyle(smoothing: 0), at: 0.5).position.x, 0.9)
+    }
+
+    func testOutsidePointerHiddenThroughCropAndRoundTrip() throws {
+        let track = CursorTrack(samples: [
+            CursorSample(time: 0, position: .zero, outsideCapture: true),
+            CursorSample(time: 1, position: Vec2(x: 0.5, y: 0.5))
+        ])
+        let decoded = try JSONDecoder().decode(CursorTrack.self, from: JSONEncoder().encode(track))
+        let cropped = CropMath.remap(decoded, crop: Rect2(x: 0, y: 0, width: 0.8, height: 1))
+        XCTAssertEqual(CursorSmoother.render(track: cropped, style: CursorStyle(), at: 0).opacity, 0)
+        XCTAssertEqual(CursorSmoother.render(track: cropped, style: CursorStyle(), at: 1).opacity, 1)
+    }
 }

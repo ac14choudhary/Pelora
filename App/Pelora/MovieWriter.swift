@@ -13,6 +13,7 @@ final class MovieWriter: @unchecked Sendable {
     private let audioInput: AVAssetWriterInput?
     private let adaptor: AVAssetWriterInputPixelBufferAdaptor?
     private var started = false
+    private var sealed = false
     private var lastVideoTime = CMTime.zero
     private var lastVideoBuffer: CVPixelBuffer?
     private var audioTime = CMTime.zero
@@ -72,7 +73,7 @@ final class MovieWriter: @unchecked Sendable {
     func appendVideo(_ sample: CMSampleBuffer, at seconds: Double) {
         lock.lock()
         defer { lock.unlock() }
-        guard let videoInput, let adaptor else { return }
+        guard !sealed, let videoInput, let adaptor else { return }
         startIfNeeded()
         guard videoInput.isReadyForMoreMediaData else { return }
         guard let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
@@ -87,7 +88,7 @@ final class MovieWriter: @unchecked Sendable {
     func appendAudio(_ sample: CMSampleBuffer, at seconds: Double) {
         lock.lock()
         defer { lock.unlock() }
-        guard let audioInput else { return }
+        guard !sealed, let audioInput else { return }
         startIfNeeded()
         guard audioInput.isReadyForMoreMediaData else { return }
         let duration = Self.audioDuration(sample)
@@ -133,16 +134,23 @@ final class MovieWriter: @unchecked Sendable {
     /// Holds the last picture through the end of the take when the screen was still.
     func finish(at seconds: Double) async {
         let shouldFinish = seal(at: seconds)
+        guard shouldFinish, writer.status == .writing else { return }
+        // A duplicated final frame otherwise inherits the entire preceding still interval.
+        writer.endSession(atSourceTime: CMTime(seconds: max(seconds, duration, 1.0 / 600), preferredTimescale: 600))
         videoInput?.markAsFinished()
         audioInput?.markAsFinished()
-        if shouldFinish {
-            await AssetWriterSupport.finish(writer)
-        }
+        await AssetWriterSupport.finish(writer)
     }
 
     private func seal(at seconds: Double) -> Bool {
         lock.lock()
         defer { lock.unlock() }
+        guard !sealed else { return false }
+        sealed = true
+        guard started, writer.status == .writing, wroteVideo else {
+            if writer.status == .writing { writer.cancelWriting() }
+            return false
+        }
         if let adaptor, let videoInput, let lastVideoBuffer, videoInput.isReadyForMoreMediaData {
             let end = CMTime(seconds: max(seconds, lastVideoTime.seconds), preferredTimescale: 600)
             if CMTimeCompare(end, lastVideoTime) > 0 {
@@ -151,7 +159,7 @@ final class MovieWriter: @unchecked Sendable {
                 lastVideoTime = end
             }
         }
-        return started
+        return true
     }
 
     var duration: Double {

@@ -1,0 +1,54 @@
+# Pelora sizing log
+
+## v2 · Recording first
+
+Ayush described the original workflow as unintuitive and asked for an exact walkthrough. No individual control or dimension received positive feedback. The following sizes are proposals pending review.
+
+[Original opening screen, 1260 × 760](before-v1.png) · [Display launcher, 556 × 600](launcher-v2.png) · [Clip editor, 1260 × 760](editor-v2.png) · [Zoom editor, 980 × 640](zoom-v2.png)
+
+These are native SwiftUI content views rendered at 2× without the title bar. They use the test process’s permission status and a synthetic two-second film. Arrows mark layout boxes in macOS points. Text ink occupies less space than its line box. Line heights are approximate system font metrics.
+
+| View | Outer width | Usable width | Inset and rhythm |
+| --- | ---: | ---: | --- |
+| Launcher | 556 | 508 | 24 per side, 16 between groups, 8 between source buttons |
+| Input group | 508 | 480 | 14 per side, 42 per row |
+| Clip inspector | 292 | 268 | 12 per side, 4 between tabs |
+| Compact zoom inspector | 268 | 244 | 12 per side, 4 between tabs |
+
+The four 121 × 76 source buttons share a row. The 8 pt gaps group them as one choice. The larger 16 pt gap separates the choice from the display selector. A 42 pt primary action stays visible while recording options scroll. The 22 pt serif heading sits inside a 40 pt row. The 13 pt source labels use about 16 pt of line height.
+
+The editor uses 224 and 200 pt clip rails with a shared 12 pt inset. The selected clip now has 18 × 26 pt grips, down to half the clip width for short clips. The earlier visible bars were 4 × 14 pt. The compact editor hides the inline trim hint to keep actions on one line. Both grips have tooltips.
+
+Review next with Ayush whether permission steps, additional recordings, and edge dragging are easy to discover. Live capture and permission dialogs still need a hands-on check.
+
+## v3 · Pointer playback
+
+Ayush reported an odd, nonfunctional pointer and slow playback. He did not give a sizing preference. The recorded track had a single sample, so the editor now explains why the arrow is hidden. A separate message explains when the system pointer is already in the movie. Only clips with editable pointer data show the animated pointer controls.
+
+[Missing movement, 980 × 640](orphan-v3.png) · [Editable pointer, 980 × 640](tracked-v3.png)
+
+These are offscreen 2× renders with synthetic footage. The 268 pt inspector has 12 pt side insets around a 244 pt section. Another 12 pt inset leaves 220 pt for text or the 88 pt preview. The shared left guide keeps the explanation aligned with the controls it replaces. The text uses estimated 16 pt line boxes for 13 pt body type and 15 pt for 12 pt guidance. Arrows show layout boxes, not ink. The editable example uses the test film’s 1.8× pointer size. The restored recording default is 1.35×.
+
+Review next with Ayush how the pointer feels on a fresh recording and whether the explanation makes it clear when pointer edits are possible.
+
+## v4 · Recording controls, Canvas and Zoom
+
+Ayush liked the smooth 60 fps motion and the way Screen Studio pulls back between actions. He reported that Pelora’s bar blocked controls, appeared in his video and could not be moved. He found the background hard to see and the picker hard to find. He asked for icons and clearer grouping in the sidebar. The measurements below are design choices for this pass. They have not been reviewed by Ayush.
+
+[Previous bar](bar-before-v4.png) · [Movable bar](hud-v4.png) · [Previous Frame tab](frame-before-v4.png) · [Canvas, 1260 × 760](canvas-v4.png) · [Canvas, 980 × 640](compact-v4.png) · [Zoom, 980 × 640](zoom-v4.png) · [Silent 60 fps motion test](zoom-sample-v4.mp4)
+
+These SwiftUI renders use synthetic footage at 2× backing scale. The arrows measure layout boxes in macOS points. Visible letters and symbols occupy less space. The left guide marks the shared inset for the tabs or the recording controls. The gallery has the additional card inset shown below.
+
+| Component | Outer width | Usable width | Internal measurements in points |
+| --- | ---: | ---: | --- |
+| Recording bar | 404 | 386 | 9 on each side, 4 between controls, 26 × 40 drag grip, 32 × 34 icons and 82 × 34 Finish button |
+| Standard sidebar | 316 | 292 | 12 on each side, four 70 × 46 tabs per row with 4 between them |
+| Compact sidebar | 288 | 264 | 12 on each side, four 63 × 46 tabs per row with 4 between them |
+| Standard background card | 292 | 268 | 12 on each side, three swatches of about 85 × 46 per row, 6 between them |
+| Compact background card | 264 | 240 | 12 on each side, three 76 × 46 swatches per row, 6 between them |
+
+The timer uses 14 pt monospaced type with an approximately 17 pt line box. Tabs use 11 pt labels in a 13 pt line box, 4 pt below a 17 pt icon box. Section headings use 12 pt semibold type in an approximately 15 pt line box. Their extra 4 pt inset places heading text slightly inside the controls. There are 8 pt between controls and 12 pt between cards.
+
+The bar is 56 pt narrower and 12 pt shorter than the previous panel. Its grip moves it, and the eye hides it. The menu bar brings it back. The new Canvas view shows the nine choices and percentage presets together. Coast and 12% are the proposed defaults. The content fits inside the available frame at its original aspect ratio, so space on one axis can exceed the chosen minimum margin.
+
+The native panel check verified the drag target, moved the test panel, checked its event bounds and restored its position. A two-second synthetic MP4 contained 120 frames. The 30.80-second playback benchmark averaged 59.8 fps in the offscreen preview renderer. A live capture still needs review for control exclusion, hand dragging, comfort of the camera movement and the amount of background visible in real footage.

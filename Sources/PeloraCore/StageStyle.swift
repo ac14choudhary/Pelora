@@ -72,7 +72,7 @@ public struct BackgroundStyle: Equatable, Sendable, Codable {
         solid: RGBAColor = .paper,
         gradientStart: RGBAColor = RGBAColor(r: 0.93, g: 0.90, b: 0.84),
         gradientEnd: RGBAColor = RGBAColor(r: 0.78, g: 0.86, b: 0.84),
-        generatedID: String = "linen",
+        generatedID: String = "coast",
         imageFile: String? = nil
     ) {
         self.kind = kind
@@ -131,9 +131,9 @@ public struct StageStyle: Equatable, Sendable, Codable {
     public init(
         aspect: AspectPreset = .wide,
         background: BackgroundStyle = BackgroundStyle(),
-        padding: Double = 0.08,
+        padding: Double = 0.12,
         cornerRadius: Double = 0.028,
-        shadow: Double = 0.45,
+        shadow: Double = 0.65,
         inset: Double = 0,
         webcam: WebcamLayout = WebcamLayout(),
         showShortcuts: Bool = true,

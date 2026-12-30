@@ -17,7 +17,7 @@ public struct CursorStyle: Equatable, Sendable, Codable {
         hideWhenIdle: Bool = true,
         idleDelay: Double = 1.4,
         clickHighlight: Bool = true,
-        motionBlur: Bool = true,
+        motionBlur: Bool = false,
         hidden: Bool = false,
         clickDuration: Double = 0.38
     ) {
@@ -71,35 +71,38 @@ public enum CursorSmoother {
             return RenderedCursor(position: raw.position, opacity: 0, velocity: .zero, clickPulse: 0)
         }
 
-        let step = 1.0 / 120.0
-        let start = max(0, time - 0.45)
-        var position = track.sample(at: start).position
-        var velocity = Vec2.zero
-        var t = start
+        let raw = track.sample(at: time)
+        guard raw.outsideCapture != true else {
+            return RenderedCursor(position: raw.position, opacity: 0, velocity: .zero, clickPulse: 0)
+        }
+        // We have the whole recording. A short, symmetric filter removes jitter
+        // without making a moving cursor trail the actual interaction.
         let smoothing = MathSupport.clamp(style.smoothing, 0, 1)
-
-        while t < time {
-            let dt = min(step, time - t)
-            t += dt
-            let raw = track.sample(at: t)
-            let stiffness = raw.isDragging ? 46.0 : MathSupport.lerp(34.0, 9.0, smoothing)
-            let damping = 2 * MathSupport.sqrt(stiffness)
-            let delta = raw.position - position
-            let accel = delta * stiffness - velocity * damping
-            velocity = velocity + accel * dt
-            position = position + velocity * dt
-            // Hold still once the pointer has settled, so a resting cursor does not shimmer.
-            if raw.position.distance(to: position) < 0.0008, velocity.length < 0.01 {
-                position = raw.position
-                velocity = .zero
+        var position = raw.position
+        if smoothing > 0, !raw.isDragging {
+            let radius = 0.10 * smoothing
+            var sum = raw.position * 6
+            var weight = 6.0
+            for i in 1...5 {
+                let delta = radius * Double(i) / 5
+                let w = Double(6 - i)
+                for offset in [-delta, delta] {
+                    let sample = track.sample(at: time + offset)
+                    if sample.outsideCapture != true {
+                        sum = sum + sample.position * w
+                        weight += w
+                    }
+                }
             }
-
-            if let click = nearestClick(track, around: t, window: 0.05) {
-                let pull = 1 - MathSupport.clamp(abs(click.time - t) / 0.05, 0, 1)
-                position = Vec2.lerp(position, click.position, pull * 0.85)
+            position = sum * (1 / weight)
+            if let click = nearestClick(track, around: time, window: 0.045) {
+                let strength = 1 - abs(click.time - time) / 0.045
+                position = Vec2.lerp(position, click.position, strength)
             }
         }
-
+        let past = track.sample(at: time - 1.0 / 60.0)
+        let future = track.sample(at: time + 1.0 / 60.0)
+        let velocity = (future.position - past.position) * 30
         let opacity = idleOpacity(track: track, style: style, at: time)
         let pulse = clickPulse(track: track, at: time, duration: style.clickDuration)
         return RenderedCursor(position: position, opacity: opacity, velocity: velocity, clickPulse: pulse)

@@ -118,7 +118,7 @@ struct PeloraSection<Content: View>: View {
                         .font(PeloraTheme.section)
                         .foregroundStyle(PeloraTheme.mute)
                     Spacer()
-                    Text(open ? "Hide" : "Show")
+                    Image(systemName: open ? "chevron.up" : "chevron.down")
                         .font(PeloraTheme.caption)
                         .foregroundStyle(PeloraTheme.mute)
                 }

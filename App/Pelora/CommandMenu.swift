@@ -6,7 +6,7 @@ struct CommandMenuSheet: View {
 
     private var actions: [(String, () -> Void)] {
         [
-            ("New take", { model.showRecorder = true }),
+            ("Record Screen", { model.presentRecorder() }),
             ("Play or pause", { model.togglePlayback() }),
             ("Split at the playhead", { model.splitAtPlayhead() }),
             ("Add a zoom", { model.addManualZoom() }),

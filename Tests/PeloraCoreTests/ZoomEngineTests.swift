@@ -83,4 +83,59 @@ final class ZoomEngineTests: XCTestCase {
         )
         XCTAssertEqual(pose.scale, 1, accuracy: 0.0001)
     }
+
+    func testSixtyHzRampsAtAnEdgeStaySmoothAndReturnToFullFrame() {
+        let zoom = ZoomSegment(takeID: UUID(), sourceStart: 0, sourceEnd: 2,
+                               scale: 2, focus: .pinned, pinnedPoint: Vec2(x: 0.02, y: 0.98))
+        let frames = (0...120).map {
+            ZoomEngine.pose(at: Double($0) / 60, track: CursorTrack(), segments: [zoom], settings: ZoomSettings())
+        }
+        XCTAssertEqual(frames.first, .identity)
+        XCTAssertEqual(frames.last, .identity)
+        XCTAssertEqual(frames[60].scale, 2, accuracy: 1e-8)
+        for i in 1...37 {
+            let rect = ZoomEngine.visibleRect(for: frames[i])
+            XCTAssertGreaterThan(frames[i].scale, frames[i-1].scale)
+            XCTAssertEqual(frames[i].scale, frames[120-i].scale, accuracy: 1e-8)
+            XCTAssertEqual(rect.minX, 0, accuracy: 1e-8)
+            XCTAssertEqual(rect.maxY, 1, accuracy: 1e-8)
+        }
+        XCTAssertLessThan(frames[1].scale - 1, 0.001)
+    }
+
+    func testTypingHoldsFocusAndTakeEndClipsTheRelease() {
+        let keys = (1...10).map { KeyEvent(time: Double($0) / 2, isShortcut: false, isTyping: true) }
+        let track = CursorTrack(keys: keys)
+        let zooms = ZoomEngine.generate(takeID: UUID(), track: track, settings: ZoomSettings(), duration: 6)
+        XCTAssertEqual(zooms.count, 1)
+        XCTAssertEqual(zooms.first?.sourceEnd, 6)
+        XCTAssertEqual(ZoomEngine.pose(at: 5, track: track, segments: zooms, settings: ZoomSettings()).scale, 1.85, accuracy: 1e-8)
+        XCTAssertEqual(ZoomEngine.pose(at: 6, track: track, segments: zooms, settings: ZoomSettings()), .identity)
+    }
+
+    func testSmallPointerMotionDoesNotMoveTheFocus() {
+        let anchor = Vec2(x: 0.44, y: 0.57)
+        let track = CursorTrack(samples: [
+            CursorSample(time: 0, position: anchor),
+            CursorSample(time: 2, position: Vec2(x: 0.47, y: 0.54))
+        ], clicks: [ClickEvent(time: 1, position: anchor, button: .left, isDown: true)])
+        let zooms = ZoomEngine.generate(takeID: UUID(), track: track, settings: ZoomSettings())
+        for frame in 60...115 {
+            let pose = ZoomEngine.pose(at: Double(frame) / 60, track: track, segments: zooms, settings: ZoomSettings())
+            XCTAssertLessThan(pose.center.distance(to: anchor), 0.00001)
+        }
+    }
+
+    func testAutoOffPreservesManualZoomAndOverlapDoesNotSnap() {
+        let automatic = ZoomSegment(takeID: UUID(), sourceStart: 0, sourceEnd: 4, scale: 2, focus: .pinned)
+        let manual = ZoomSegment(takeID: automatic.takeID, sourceStart: 1, sourceEnd: 3, scale: 1.5, focus: .pinned, generated: false)
+        func pose(_ time: Double, enabled: Bool) -> CameraPose {
+            ZoomEngine.pose(at: time, track: CursorTrack(), segments: [automatic, manual],
+                            settings: ZoomSettings(enabled: enabled))
+        }
+        XCTAssertEqual(pose(1, enabled: false), .identity)
+        XCTAssertEqual(pose(2, enabled: false).scale, 1.5, accuracy: 1e-8)
+        XCTAssertEqual(pose(1, enabled: true).scale, 2, accuracy: 1e-8)
+        XCTAssertEqual(pose(1 + 1.0 / 60, enabled: true).scale, 2, accuracy: 0.001)
+    }
 }

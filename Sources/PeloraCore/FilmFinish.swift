@@ -436,7 +436,7 @@ public enum CropMath {
         guard crop != .unit else { return track }
         return CursorTrack(
             samples: track.samples.map {
-                CursorSample(time: $0.time, position: remap($0.position, crop: crop), leftDown: $0.leftDown, rightDown: $0.rightDown, kind: $0.kind)
+                CursorSample(time: $0.time, position: remap($0.position, crop: crop), leftDown: $0.leftDown, rightDown: $0.rightDown, kind: $0.kind, outsideCapture: $0.outsideCapture)
             },
             clicks: track.clicks.map {
                 ClickEvent(id: $0.id, time: $0.time, position: remap($0.position, crop: crop), button: $0.button, isDown: $0.isDown)

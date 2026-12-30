@@ -128,7 +128,8 @@ struct PeloraHarness {
             }
         }
 
-        let extras = try await extraChecks(document: reloaded, project: project, root: root)
+        var extras = try await extraChecks(document: reloaded, project: project, root: root)
+        extras.append(contentsOf: await previewChecks(document: reloaded, project: project))
         results.append(contentsOf: extras)
         failed += extras.filter { ($0["ok"] as? Bool) != true }.count
 
@@ -140,6 +141,31 @@ struct PeloraHarness {
 
     static func extraChecks(document: ProjectDocument, project: URL, root: URL) async throws -> [[String: Any]] {
         var results: [[String: Any]] = []
+        // A 30 Hz, static source still needs a distinct camera pose at each
+        // export timestamp. Verify both the cadence and the actual motion.
+        var smooth = document
+        smooth.export.format = .mp4
+        smooth.export.fps = 60
+        smooth.style = StageStyle()
+        let smoothURL = root.appendingPathComponent("export-zoom-60.mp4")
+        try await ExportService.export(document: smooth, projectDirectory: project, to: smoothURL) { _ in }
+        var motion = try await inspect(url: smoothURL, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 60)
+        let smoothAsset = AVURLAsset(url: smoothURL)
+        let positions = try sampleFrames(asset: smoothAsset, times: (6...30).map { Double($0) / 60 }, exact: true).compactMap { image -> Int? in
+            let pixels = rgba(image)
+            // The red/green boundary travels right as the upper left fills the frame.
+            let y = image.height * 2 / 3
+            return (image.width / 3..<(image.width * 7 / 8)).first { x in
+                let i = (y * image.width + x) * 4
+                return Int(pixels[i+1]) - Int(pixels[i]) > 100
+            }
+        }
+        motion["distinctBoundaryPositions"] = Set(positions).count
+        if Set(positions).count < 20 {
+            motion["ok"] = false
+            motion["reasons"] = ["60 fps zoom reused too many positions during the ramp"]
+        }
+        results.append(motion)
         for aspect in [AspectPreset.classic, .tall] {
             var exportDoc = document
             exportDoc.export.format = .mp4
@@ -654,10 +680,57 @@ struct PeloraHarness {
         return check
     }
 
+    private static func simulateSlowFrame() { Thread.sleep(forTimeInterval: 0.16) }
+
+    @MainActor
+    static func previewChecks(document: ProjectDocument, project: URL) async -> [[String: Any]] {
+        let model = AppModel(persistsPreferences: false)
+        model.document = document
+        model.projectURL = project
+        let renderer = PreviewRenderer()
+        var results: [[String: Any]] = []
+        var sampled = true
+        for time in [0, 0.033, 0.067, 1.8, 0.25, document.timeline.outputDuration] {
+            model.playhead = time
+            guard let request = PreviewRequest(model: model),
+                  let frame = await renderer.render(request), frame.width == 1280 else {
+                sampled = false
+                break
+            }
+        }
+        results.append(["feature": "Sequential preview and seeking", "ok": sampled])
+
+        // Reproduce an older take with just the initial pointer location.
+        model.document.zooms = []
+        model.document.takes[0].cursor = CursorTrack(samples: Array(document.takes[0].cursor.samples.prefix(1)))
+        model.playhead = 0.3
+        let orphan = await renderer.render(PreviewRequest(model: model)!)
+        model.document.takes[0].cursor = CursorTrack()
+        let clean = await renderer.render(PreviewRequest(model: model)!)
+        model.document = document
+        model.document.zooms = []
+        let moving = await renderer.render(PreviewRequest(model: model)!)
+        let same = orphan.map(rgba) == clean.map(rgba)
+        results.append(["feature": "No phantom pointer when tracking is missing",
+                        "ok": same && clean != nil && moving != nil && moving.map(rgba) != clean.map(rgba)])
+
+        model.playhead = 0
+        let start = ProcessInfo.processInfo.systemUptime
+        model.togglePlayback()
+        // Keep the main actor occupied for several frame intervals.
+        simulateSlowFrame()
+        try? await Task.sleep(nanoseconds: 160_000_000)
+        model.stopPlayback()
+        let actual = ProcessInfo.processInfo.systemUptime - start
+        results.append(["feature": "Playback catches up after a delayed tick",
+                        "ok": abs(model.playhead - actual) < 0.10])
+        return results
+    }
+
     @MainActor
     static func editorChecks(document: ProjectDocument, project: URL, root: URL) -> [[String: Any]] {
         var results: [[String: Any]] = []
-        let model = AppModel()
+        let model = AppModel(persistsPreferences: false)
         model.document = document
         model.projectURL = project
         model.checkpoint()
@@ -1177,11 +1250,11 @@ struct PeloraHarness {
         ]
     }
 
-    static func sampleFrames(asset: AVAsset, times: [Double]) throws -> [CGImage] {
+    static func sampleFrames(asset: AVAsset, times: [Double], exact: Bool = false) throws -> [CGImage] {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.requestedTimeToleranceBefore = .zero
-        generator.requestedTimeToleranceAfter = CMTime(seconds: 0.05, preferredTimescale: 600)
+        generator.requestedTimeToleranceAfter = exact ? .zero : CMTime(seconds: 0.05, preferredTimescale: 600)
         return try times.map { time in
             try generator.copyCGImage(at: CMTime(seconds: time, preferredTimescale: 600), actualTime: nil)
         }
