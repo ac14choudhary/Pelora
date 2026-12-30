@@ -876,7 +876,7 @@ final class AppModel {
         }
         let canvas = document.export.canvas(aspect: document.style.aspect)
         guard let image = FrameComposer.render(
-            screen: screen,
+            screen: .image(screen),
             camera: camera,
             document: document,
             outputTime: playhead,

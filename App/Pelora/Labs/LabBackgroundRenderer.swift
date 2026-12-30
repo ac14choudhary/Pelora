@@ -34,6 +34,21 @@ final class LabBackgroundRenderer: @unchecked Sendable {
             URL(fileURLWithPath: #filePath).deletingLastPathComponent().appendingPathComponent(name + "." + ext)
     }
 
+    /// Compiled pipelines and glyphs are immutable. Give video playback and
+    /// swatches separate queues, render targets and cached Meadow layers.
+    func makeWorker() -> LabBackgroundRenderer {
+        LabBackgroundRenderer(sharing: self)
+    }
+
+    private init(sharing source: LabBackgroundRenderer) {
+        device = source.device
+        queue = device.makeCommandQueue() ?? source.queue
+        fields = source.fields
+        finish = source.finish
+        paint = source.paint
+        atlas = source.atlas
+    }
+
     private init() throws {
         guard let device = MTLCreateSystemDefaultDevice(), let queue = device.makeCommandQueue(),
               let atlas = Self.makeAtlas(device) else { throw RenderError.unavailable }

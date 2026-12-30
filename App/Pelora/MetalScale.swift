@@ -30,6 +30,20 @@ enum MetalScale {
         return context.createCGImage(shifted, from: rect)
     }
 
+    /// Sample the visible rectangle directly from the decoder surface. Converting
+    /// the whole Retina frame to an RGB bitmap before scaling stalls the editor.
+    static func playback(_ buffer: CVPixelBuffer, source: CGRect, size: CGSize) -> CGImage? {
+        let input = CIImage(cvPixelBuffer: buffer)
+        let width = max(size.width.rounded(), 2)
+        let height = max(size.height.rounded(), 2)
+        let sx = width / max(source.width, 1)
+        let sy = height / max(source.height, 1)
+        let transform = CGAffineTransform(a: sx, b: 0, c: 0, d: sy,
+                                          tx: -source.minX * sx, ty: -(input.extent.height - source.maxY) * sy)
+        let output = input.transformed(by: transform, highQualityDownsample: true)
+        return context.createCGImage(output, from: CGRect(x: 0, y: 0, width: width, height: height))
+    }
+
     static func blurred(_ image: CGImage, radius: Double) -> CGImage? {
         let input = CIImage(cgImage: image)
         let output = input

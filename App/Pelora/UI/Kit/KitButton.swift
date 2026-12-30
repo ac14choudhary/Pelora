@@ -20,7 +20,8 @@ struct KitButtonChrome: View {
         configuration.label
             .font(.system(size: size.fontSize, weight: .medium))
             .padding(.horizontal, size.horizontalPadding)
-            .frame(minHeight: size.height)
+            .frame(minWidth: size == .icon ? size.height : nil, minHeight: size.height)
+            .contentShape(Rectangle())
             .foregroundStyle(foreground)
             .background(background)
             .clipShape(RoundedRectangle(cornerRadius: KitTokens.radiusMd, style: .continuous))

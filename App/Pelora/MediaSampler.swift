@@ -28,8 +28,15 @@ final class MediaSampler {
     private var recent: URL?
     private var generators: [URL: AVAssetImageGenerator] = [:]
 
-    func image(at seconds: Double, url: URL) -> CGImage? {
-        let time = CMTime(seconds: max(seconds, 0), preferredTimescale: 60_000)
+    // Keep decoder surfaces in their native video format during editor playback.
+    // Export and still-image consumers retain the full-resolution BGRA path.
+    private let nativeVideo: Bool
+
+    init(nativeVideo: Bool = false) {
+        self.nativeVideo = nativeVideo
+    }
+
+    private func reader(at time: CMTime, url: URL) -> ForwardReader? {
         if let source = sources[url], generators[url] == nil {
             if let reader = readers[url], !reader.canAdvance(to: time) {
                 readers[url] = nil
@@ -37,13 +44,24 @@ final class MediaSampler {
             if readers[url] == nil {
                 // At most one screen and one camera decoder are held between calls.
                 if readers.count >= 2 { readers = readers.filter { $0.key == recent } }
-                readers[url] = ForwardReader(asset: source.asset, track: source.track, start: time)
+                readers[url] = ForwardReader(asset: source.asset, track: source.track, start: time, native: nativeVideo)
             }
             recent = url
-            if let image = readers[url]?.image(at: time) { return image }
-            readers[url] = nil
+            return readers[url]
         }
 
+        return nil
+    }
+
+    func videoBuffer(at seconds: Double, url: URL) -> CVPixelBuffer? {
+        let time = CMTime(seconds: max(seconds, 0), preferredTimescale: 60_000)
+        return reader(at: time, url: url)?.buffer(at: time)
+    }
+
+    func image(at seconds: Double, url: URL) -> CGImage? {
+        let time = CMTime(seconds: max(seconds, 0), preferredTimescale: 60_000)
+        if let image = reader(at: time, url: url)?.image(at: time) { return image }
+        readers[url] = nil
         // AVAssetImageGenerator handles rotated imports and isolated still requests.
         let generator = generators[url] ?? makeGenerator(url)
         generators[url] = generator
@@ -72,13 +90,14 @@ private final class ForwardReader {
     private var next: CMSampleBuffer?
     private var cached: CGImage?
 
-    init?(asset: AVURLAsset, track: AVAssetTrack, start: CMTime) {
+    init?(asset: AVURLAsset, track: AVAssetTrack, start: CMTime, native: Bool) {
         guard let reader = try? AVAssetReader(asset: asset) else { return nil }
         self.reader = reader
         lastRequest = start
-        output = AVAssetReaderTrackOutput(track: track, outputSettings: [
-            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA
-        ])
+        let pixelFormat = native ? kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange : kCVPixelFormatType_32BGRA
+        var settings: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: pixelFormat]
+        if native { settings[kCVPixelBufferIOSurfacePropertiesKey as String] = [:] as [String: Any] }
+        output = AVAssetReaderTrackOutput(track: track, outputSettings: settings)
         output.alwaysCopiesSampleData = false
         guard reader.canAdd(output) else { return nil }
         reader.add(output)
@@ -95,7 +114,7 @@ private final class ForwardReader {
         time >= lastRequest && (time - lastRequest).seconds <= 0.5
     }
 
-    func image(at time: CMTime) -> CGImage? {
+    func buffer(at time: CMTime) -> CVPixelBuffer? {
         lastRequest = time
         while let sample = next, current == nil || sample.presentationTimeStamp <= time {
             current = sample
@@ -103,8 +122,12 @@ private final class ForwardReader {
             cached = nil
         }
         guard reader.status != .failed else { return nil }
+        return current?.imageBuffer
+    }
+
+    func image(at time: CMTime) -> CGImage? {
+        guard let buffer = buffer(at: time) else { return nil }
         if let cached { return cached }
-        guard let buffer = current?.imageBuffer else { return nil }
         var image: CGImage?
         guard VTCreateCGImageFromCVPixelBuffer(buffer, options: nil, imageOut: &image) == noErr else { return nil }
         cached = image

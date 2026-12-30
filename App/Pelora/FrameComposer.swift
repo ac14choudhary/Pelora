@@ -33,8 +33,14 @@ enum FrameComposer {
         wallpapers.get(id: id, width: 168, height: 96)
     }
 
+    enum Screen {
+        case image(CGImage)
+        case playback(CVPixelBuffer)
+    }
+
     static func render(
-        screen: CGImage,
+        screen: Screen,
+        motionPreview: MotionPreview? = nil,
         camera: CGImage?,
         document: ProjectDocument,
         outputTime: Double,
@@ -60,38 +66,29 @@ enum FrameComposer {
         context.interpolationQuality = .high
 
         let finish = document.resolvedFinish
-        if finish.transparentBackdrop && document.export.format == .prores && document.export.proresProfile.keepsAlpha {
-            context.clear(CGRect(origin: .zero, size: canvas))
-        } else {
-            drawBackground(document.style.background, time: outputTime, image: backgroundImage, blur: finish.backgroundBlur, in: context, size: canvas)
-        }
-
         let crop = CropMath.clamped(finish.crop)
-        let picture = cropped(screen, crop: crop) ?? screen
+        let picture: CGImage?
+        let frame: CGRect
+        switch screen {
+        case .playback(let buffer):
+            picture = nil
+            frame = cropRect(crop, width: CVPixelBufferGetWidth(buffer), height: CVPixelBufferGetHeight(buffer))
+        case .image(let image):
+            let rect = cropRect(crop, width: image.width, height: image.height)
+            let cropped = crop == .unit ? image : (image.cropping(to: rect) ?? image)
+            picture = cropped
+            frame = CGRect(x: 0, y: 0, width: cropped.width, height: cropped.height)
+        }
+        guard !frame.isEmpty else { return nil }
         let pad = (document.style.padding + document.style.inset) * min(canvas.width, canvas.height)
         let bounds = CGRect(origin: .zero, size: canvas).insetBy(dx: pad, dy: pad)
-        let fit = min(bounds.width / CGFloat(picture.width), bounds.height / CGFloat(picture.height))
-        let fitWidth = CGFloat(picture.width) * fit
-        let fitHeight = CGFloat(picture.height) * fit
+        let fit = min(bounds.width / frame.width, bounds.height / frame.height)
+        let fitWidth = frame.width * fit
+        let fitHeight = frame.height * fit
         let stage = document.cameraStage(atOutputTime: outputTime)
         let content = camera != nil && (stage == .full || stage == .split) ? bounds :
             CGRect(x: bounds.midX - fitWidth / 2, y: bounds.midY - fitHeight / 2, width: fitWidth, height: fitHeight)
         let radius = document.style.cornerRadius * min(content.width, content.height)
-
-        if document.style.shadow > 0.01 {
-            let radians = finish.shadowAngle * .pi / 180
-            let distance = finish.shadowDistance * document.style.shadow
-            context.saveGState()
-            context.setShadow(
-                offset: CGSize(width: cos(radians) * distance, height: -sin(radians) * distance),
-                blur: (16 + 28 * finish.shadowSoftness) * document.style.shadow,
-                color: NSColor.black.withAlphaComponent(0.28 * document.style.shadow).cgColor
-            )
-            context.setFillColor(NSColor.black.cgColor)
-            context.addPath(CGPath(roundedRect: content, cornerWidth: radius, cornerHeight: radius, transform: nil))
-            context.fillPath()
-            context.restoreGState()
-        }
 
         let track = CropMath.remap(take.cursor, crop: crop)
         var zoomSettings = document.zoomSettings
@@ -124,6 +121,41 @@ enum FrameComposer {
             screenContent = content
         }
 
+        let source = CGRect(
+            x: frame.minX + visible.x * frame.width,
+            y: frame.minY + visible.y * frame.height,
+            width: visible.width * frame.width,
+            height: visible.height * frame.height
+        )
+        // The motion pass runs in parallel with decoding and resampling the screen.
+        var playbackImage: CGImage?
+        if case .playback(let buffer) = screen {
+            playbackImage = MetalScale.playback(buffer, source: source, size: screenContent.size)
+            guard playbackImage != nil else { return nil }
+        }
+        if finish.transparentBackdrop && document.export.format == .prores && document.export.proresProfile.keepsAlpha {
+            context.clear(CGRect(origin: .zero, size: canvas))
+        } else if let motionPreview, let image = motionPreview.frame() {
+            context.draw(image, in: CGRect(origin: .zero, size: canvas))
+        } else {
+            drawBackground(document.style.background, time: outputTime, image: backgroundImage, blur: finish.backgroundBlur, in: context, size: canvas)
+        }
+
+        if document.style.shadow > 0.01 {
+            let radians = finish.shadowAngle * .pi / 180
+            let distance = finish.shadowDistance * document.style.shadow
+            context.saveGState()
+            context.setShadow(
+                offset: CGSize(width: cos(radians) * distance, height: -sin(radians) * distance),
+                blur: (16 + 28 * finish.shadowSoftness) * document.style.shadow,
+                color: NSColor.black.withAlphaComponent(0.28 * document.style.shadow).cgColor
+            )
+            context.setFillColor(NSColor.black.cgColor)
+            context.addPath(CGPath(roundedRect: content, cornerWidth: radius, cornerHeight: radius, transform: nil))
+            context.fillPath()
+            context.restoreGState()
+        }
+
         if finish.deviceFrame {
             context.saveGState()
             context.setStrokeColor(NSColor(calibratedWhite: 0.12, alpha: 0.92).cgColor)
@@ -137,14 +169,10 @@ enum FrameComposer {
             context.saveGState()
             context.addPath(CGPath(roundedRect: screenContent, cornerWidth: radius, cornerHeight: radius, transform: nil))
             context.clip()
-            let source = CGRect(
-                x: visible.x * CGFloat(picture.width),
-                y: visible.y * CGFloat(picture.height),
-                width: visible.width * CGFloat(picture.width),
-                height: visible.height * CGFloat(picture.height)
-            )
             let useGlass = finish.focusGlass && track.hasPointerTrack && track.sample(at: moment.sourceTime).outsideCapture != true
-            if useGlass {
+            if let playbackImage {
+                context.draw(playbackImage, in: screenContent)
+            } else if useGlass, let picture {
                 context.draw(picture, in: screenContent)
                 let pointer = CropMath.remap(track.sample(at: moment.sourceTime).position, crop: .unit)
                 drawFocusGlass(
@@ -155,7 +183,7 @@ enum FrameComposer {
                     strength: finish.loupeStrength,
                     context: context
                 )
-            } else {
+            } else if let picture {
                 drawSharp(picture, source: source, in: screenContent, context: context)
             }
 
@@ -584,16 +612,10 @@ enum FrameComposer {
         NSColor(calibratedRed: color.r, green: color.g, blue: color.b, alpha: color.a)
     }
 
-    private static func cropped(_ image: CGImage, crop: Rect2) -> CGImage? {
-        let crop = CropMath.clamped(crop)
-        guard crop != .unit else { return image }
-        let rect = CGRect(
-            x: crop.x * Double(image.width),
-            y: crop.y * Double(image.height),
-            width: max(crop.width, 0.02) * Double(image.width),
-            height: max(crop.height, 0.02) * Double(image.height)
-        )
-        return image.cropping(to: rect.integral)
+    private static func cropRect(_ crop: Rect2, width: Int, height: Int) -> CGRect {
+        let w = Double(width), h = Double(height)
+        return CGRect(x: crop.x * w, y: crop.y * h, width: crop.width * w, height: crop.height * h)
+            .integral.intersection(CGRect(x: 0, y: 0, width: w, height: h))
     }
 
     private static func cameraOverlayRect(layout: WebcamLayout, zoomed: Bool, canvas: CGSize) -> CGRect? {

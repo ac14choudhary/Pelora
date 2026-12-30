@@ -92,26 +92,44 @@ struct PreviewRequest: Equatable, Sendable {
 }
 
 actor PreviewRenderer {
-    private var sampler = MediaSampler()
+    private var sampler = MediaSampler(nativeVideo: true)
+    private let motion = MotionPreview()
     private var project: URL?
 
     func render(_ request: PreviewRequest) async -> CGImage? {
         if project != request.directory {
-            sampler = MediaSampler()
+            sampler = MediaSampler(nativeVideo: true)
+            motion.endPlayback()
             project = request.directory
+            // Start the one-time shader compilation before the first switch to motion.
+            DispatchQueue.global(qos: .utility).async { _ = LabBackgroundRenderer.shared }
         }
         guard let moment = request.document.timeline.locate(outputTime: request.time),
               let take = request.document.take(id: moment.clip.takeID) else { return nil }
-        await sampler.prepare(request.directory.appendingPathComponent(take.screenFile))
+        let doc = request.document
+        let size = CanvasMath.size(aspect: doc.style.aspect, longEdge: request.playing ? 1024 : 1280)
+        let canvas = CGSize(width: size.width, height: size.height)
+        let background = doc.style.background
+        let finish = doc.resolvedFinish
+        let animate = request.playing && background.kind == .motion &&
+            !(finish.transparentBackdrop && doc.export.format == .prores && doc.export.proresProfile.keepsAlpha)
+        if animate {
+            motion.prepare(background.motion ?? MotionBackground(), time: request.time, size: canvas, blur: finish.backgroundBlur)
+        } else {
+            motion.endPlayback()
+        }
+        let screenURL = request.directory.appendingPathComponent(take.screenFile)
+        await sampler.prepare(screenURL)
         if let camera = take.cameraFile {
             await sampler.prepare(request.directory.appendingPathComponent(camera))
         }
         return autoreleasepool {
-            let doc = request.document
-            let size = CanvasMath.size(aspect: doc.style.aspect, longEdge: request.playing ? 1024 : 1280)
+            let buffer = request.playing && !finish.focusGlass
+                ? sampler.videoBuffer(at: moment.sourceTime, url: screenURL) : nil
             return ExportService.renderFrame(
                 document: doc, projectDirectory: request.directory, time: request.time,
-                canvas: CGSize(width: size.width, height: size.height), sampler: sampler
+                canvas: canvas, sampler: sampler, playbackBuffer: buffer,
+                motionPreview: animate ? motion : nil
             )
         }
     }

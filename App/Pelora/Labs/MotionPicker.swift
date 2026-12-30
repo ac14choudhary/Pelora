@@ -99,11 +99,12 @@ private struct MotionSwatch: View {
 
     private actor Swatches {
         static let shared = Swatches()
+        private lazy var renderer = LabBackgroundRenderer.shared?.makeWorker()
         private var stills: [MotionPreset: CGImage] = [:]
 
         func frame(_ preset: MotionPreset, at time: Double) -> CGImage? {
             if time == 0, let image = stills[preset] { return image }
-            let frame = LabBackgroundRenderer.shared?.thumbnail(preset, time: time)
+            let frame = renderer?.thumbnail(preset, time: time)
             if time == 0 { stills[preset] = frame }
             return frame
         }

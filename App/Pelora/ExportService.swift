@@ -226,12 +226,13 @@ enum ExportService {
         projectDirectory: URL,
         time: Double,
         canvas: CGSize,
-        sampler: MediaSampler
+        sampler: MediaSampler,
+        playbackBuffer: CVPixelBuffer? = nil,
+        motionPreview: MotionPreview? = nil
     ) -> CGImage? {
         guard let moment = document.timeline.locate(outputTime: time),
               let take = document.take(id: moment.clip.takeID) else { return nil }
         let screenURL = projectDirectory.appendingPathComponent(take.screenFile)
-        guard let screen = sampler.image(at: moment.sourceTime, url: screenURL) else { return nil }
         let camera: CGImage?
         if let cameraFile = take.cameraFile {
             let delay = document.resolvedFinish.cameraDelay
@@ -240,14 +241,21 @@ enum ExportService {
             camera = nil
         }
         let background = backgroundImage(document: document, projectDirectory: projectDirectory)
-        return FrameComposer.render(
-            screen: screen,
-            camera: camera,
-            document: document,
-            outputTime: time,
-            canvas: canvas,
-            backgroundImage: background
-        )
+        func compose(_ screen: FrameComposer.Screen) -> CGImage? {
+            FrameComposer.render(
+                screen: screen,
+                motionPreview: motionPreview,
+                camera: camera,
+                document: document,
+                outputTime: time,
+                canvas: canvas,
+                backgroundImage: background
+            )
+        }
+        if let playbackBuffer, let frame = compose(.playback(playbackBuffer)) { return frame }
+        // Paused frames, exports, rotated imports and unavailable GPU surfaces.
+        guard let screen = sampler.image(at: moment.sourceTime, url: screenURL) else { return nil }
+        return compose(.image(screen))
     }
 
     // Imported images have unique project-relative names. Keep decoded artwork

@@ -108,3 +108,41 @@ The native views use macOS points and 2× backing scale. Cards have a 12 pt oute
 The compact inspector gives the camera selector 240 pt before scrollbars. Three 44 pt high controls share this width with 4 pt gaps. A 12 pt explanation uses roughly 15 pt per line below them. In the live test window a persistent scrollbar used 17 pt of the inspector width. The pointer toggle worked through its visible track and label. The annotated reference captures omit the scrollbar.
 
 The test film used synthetic media. The mouse checks exercised selection, both move directions and boundaries, undo and redo, splitting, deleting, trimming, scrubbing, all three camera modes, playback across a cut and all eight inspector tabs. Review how easy it is to find the selected clip after a move and whether Start & end holds the desired target on real recordings.
+
+## v9 · Timeline icons and motion playback
+
+Ayush reported that the editor stalled when he added motion behind a recording. He asked to replace the large labelled playback controls with icons. He has not reviewed the revised spacing yet.
+
+[Previous controls](compact-v8.png) · [Playing, 980 × 640](compact-v9.png) · [Ready to play, 1260 × 760](clips-v9.png)
+
+Play and Pause share the same filled control. A short divider separates playback from Split, Delete clip and Add zoom. The four controls have tooltips and accessible names. Space toggles playback and ⌘B splits at the playhead.
+
+| Window in pt | Timeline width | Width after 16 pt side insets | Actions | Vertical gap between rows |
+| --- | ---: | ---: | ---: | ---: |
+| 980 × 640 | 506 | 474 | 177 | 6 |
+| 1260 × 760 | 738 | 706 | 177 | 8 |
+
+The native SwiftUI captures use a synthetic film at 2× backing scale. Each 15 pt medium SF Symbol sits in a 36 × 36 pt target with a 6 pt corner radius. Four 8 pt gaps separate the buttons and the 1 × 20 pt divider. The time readout uses 12 pt monospaced type in a roughly 15 pt line box. Seek stays 24 pt high and the film and zoom lanes stay 28 pt high. Review whether the scissors and magnifying glass are clear at a glance.
+
+In a compact test window, mouse clicks reached all four actions. The Play control changed to Pause without moving the other controls. Split stayed disabled at the first frame and Add zoom stayed disabled at the end of the film.
+
+### Editor playback check
+
+A synthetic 3840 × 2160, 60 fps clip played in a 1260 × 760 offscreen editor on an M4 Pro. Each run measured 3.5 seconds of preview image updates at a 1024 px long edge with the Canvas inspector open. The offscreen test uses the editor’s timer. These figures measure delivery to the stage, so they exclude physical display refresh and export.
+
+| Background | Before, fps | After, fps | Gaps over 25 ms before | Gaps over 25 ms after |
+| --- | ---: | ---: | ---: | ---: |
+| Static | 59.81 | 59.86 | 0 | 0 |
+| Drift | 59.56 | 59.83 | 1 | 0 |
+| Current | — | 60.08 | — | 0 |
+| Eddy | — | 59.90 | — | 0 |
+| Diffusion | — | 59.88 | — | 0 |
+| Ribbons | — | 59.87 | — | 0 |
+| Symbols | 59.90 | 59.92 | 2 | 0 |
+| Daisies | 59.00 | 59.63 | 2 | 3 |
+| Poppies | 58.21 | 59.87 | 4 | 0 |
+| Night with 55% blur | 53.93 | 59.94 | 10 | 1 |
+
+A dash marks an unmeasured baseline. The editor can reuse the most recent background when an effect misses its deadline. For Night with blur, 200 distinct background times supplied 210 preview frames. The media harness checks for motion along the left edge, repeatable backward seeks, zero speed and crop alignment when paused.
+
+A separate test changed backgrounds every 0.45 seconds while the clip played. Across three runs the editor delivered 59.9 fps on average. The longest interval between video updates was 34 ms during these rapid changes. An incoming effect may take an extra frame to appear while the previous background remains visible.

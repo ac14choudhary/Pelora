@@ -19,8 +19,9 @@ Projects are saved as `.pelora` packages under `~/Movies/Pelora`.
 - The bar, notes and launcher are excluded from new screen and area captures. Window capture records only the selected window. If macOS cannot confirm that the recorder can be excluded, the floating controls stay hidden. Use the menu bar or **⌃⌥⌘R** to finish.
 - After recording, **Canvas** opens on the right. Choose Motion, Gallery, Solid, Gradient or Image under **Background**. Use the 12% margin preset to try the new framing on existing films. Save the film to keep edits.
 - Select a numbered clip on the left to jump to its start. **Up** moves it earlier in the film and **Down** moves it later. These controls appear when the film has more than one clip. Hover over a button for help. **Record screen** and **Import video** append to the current film.
-- Click or drag **Seek** to position the playhead. **Split** becomes available inside a clip. Drag a selected clip’s edge to preview the trim. The arrows in the header undo or redo edits, including clip reordering and trimming.
-- Click **Add zoom** to start a fixed zoom at the playhead and preview its midpoint. To edit an existing zoom, click its block in the Zooms lane or select it from the Zoom list. Manual edits are kept when you rebuild automatic zooms.
+- Use the [icons above Seek](docs/spacing/compact-v9.png) or press **Space** to play and pause. Hover over an icon to see its name. The scissors split a clip at the playhead (**⌘B**). The red trash can removes the selected clip and keeps the source recording.
+- Click or drag **Seek** to position the playhead. The scissors become available inside a clip. Drag a selected clip’s edge to preview the trim. The arrows in the header undo or redo edits, including clip reordering and trimming.
+- Click the magnifying glass with a plus sign (**Add zoom**) to start a fixed zoom at the playhead and preview its midpoint. To edit an existing zoom, click its block in the Zooms lane or select it from the Zoom list. Manual edits are kept when you rebuild automatic zooms.
 - Choose **MP4** or **MOV** and **60 fps** for smooth motion. The editor targets 60 Hz and uses a smaller preview during playback. Export uses the resolution selected in the export sheet.
 - The right sidebar also groups clip edits and annotations under **Clip**, cursor styling under **Pointer**, and webcam placement under **Camera**. **Audio**, **Captions** and **Privacy** each have their own tab. Keyboard shortcut overlays are under **Captions**.
 
@@ -34,7 +35,7 @@ For a new recording, **Zoom → Automatic zoom** sets the movement used across a
 | Follow | A moving safe area absorbs small motions. Larger changes overlap smoothly, and leaving the captured area holds the last view. |
 | Fixed | Stay on one point. Adjust Focus X and Y on the selected zoom. Imported clips without pointer data use this mode. |
 
-The [sidebar, timeline and zoom examples](docs/spacing/README.md#v8--clips-and-camera-movement) show the controls at both editor sizes.
+See the [timeline icons](docs/spacing/README.md#v9--timeline-icons-and-motion-playback) and [camera controls](docs/spacing/README.md#v8--clips-and-camera-movement) at both editor sizes.
 
 ### Motion backgrounds
 
@@ -45,6 +46,8 @@ After recording or importing a clip, choose **Canvas → Background → Motion**
 | Dither | Drift, Current, Eddy | Shifting fields of colour on a fixed dot grid |
 | ASCII | Diffusion, Ribbons, Symbols | Pools of ink, green bands or waves of lit symbols |
 | Meadow | Daisies, Poppies, Night | Wind bends the stems and moves individual petals |
+
+During playback, Pelora renders the animation while it decodes and scales the video. If the animation runs late, the editor can briefly reuse the last background to keep the recording moving. Pausing and exporting render the background at the exact film time.
 
 **Motion speed** runs from 0× for a still image to 2×. Use **Margin** to reveal more of the scene. The playhead controls the animation, so a cut or a change to clip speed keeps the same continuous background. Save the film or a look to keep the preset and speed. Transparent ProRes exports skip the backdrop.
 

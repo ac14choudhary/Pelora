@@ -11,30 +11,27 @@ struct TimelinePane: View {
     var body: some View {
         VStack(alignment: .leading, spacing: compact ? 6 : 8) {
             HStack(spacing: 8) {
-                Button(model.isPlaying ? "Pause" : "Play") { model.togglePlayback() }
-                    .buttonStyle(PeloraButtonStyle(kind: .primary))
-                    .fixedSize()
-                    .disabled(model.busy || model.document.timeline.clips.isEmpty)
-                    .kitTooltip("Play or pause the film. Space")
-                    .accessibilityLabel(model.isPlaying ? "Pause" : "Play")
-                Button("Split") { model.splitAtPlayhead() }
-                    .buttonStyle(PeloraButtonStyle())
-                    .fixedSize()
+                Button(model.isPlaying ? "Pause" : "Play", systemImage: model.isPlaying ? "pause.fill" : "play.fill") {
+                    model.togglePlayback()
+                }
+                .buttonStyle(PeloraButtonStyle(kind: .primary, size: .icon))
+                .disabled(model.busy || model.document.timeline.clips.isEmpty)
+                .kitTooltip(model.isPlaying ? "Pause (Space)" : "Play (Space)")
+
+                Rectangle().fill(PeloraTheme.line).frame(width: 1, height: 20)
+                    .accessibilityHidden(true)
+
+                Button("Split at playhead", systemImage: "scissors") { model.splitAtPlayhead() }
                     .disabled(!model.canSplit)
-                    .kitTooltip(model.canSplit ? "Divide the clip at the playhead." : "Move the playhead inside a clip to split it.")
-                    .accessibilityLabel("Split at the playhead")
-                Button("Delete clip") { model.deleteSelectedClip() }
-                    .buttonStyle(PeloraButtonStyle(kind: .destructive))
-                    .disabled(model.busy || model.selectedClip == nil)
-                    .kitTooltip("Remove the selected clip from the timeline. The source recording stays in the project.")
-                    .fixedSize()
-                    .accessibilityLabel("Delete clip")
-                Button("Add zoom") { model.addManualZoom() }
-                    .buttonStyle(PeloraButtonStyle())
-                    .fixedSize()
+                    .kitTooltip(model.canSplit ? "Split at playhead (⌘B)" : "Move the playhead inside a clip to split it.")
+                Button { model.deleteSelectedClip() } label: {
+                    Label("Delete clip", systemImage: "trash").foregroundStyle(KitTokens.destructive)
+                }
+                .disabled(model.busy || model.selectedClip == nil)
+                .kitTooltip("Delete clip. The source recording stays in the project.")
+                Button("Add zoom", systemImage: "plus.magnifyingglass") { model.addManualZoom() }
                     .disabled(!model.canAddZoom)
-                    .kitTooltip(model.canAddZoom ? "Start a zoom here and preview its midpoint." : "Leave at least 0.1 seconds before the end of the clip.")
-                    .accessibilityLabel("Add zoom")
+                    .kitTooltip(model.canAddZoom ? "Add zoom at playhead" : "Leave at least 0.1 seconds at the end of the clip to add a zoom.")
                 Spacer(minLength: 0)
                 if !compact {
                     Text("Drag clip edges to trim").font(PeloraTheme.caption).foregroundStyle(PeloraTheme.mute).fixedSize()
@@ -46,6 +43,8 @@ struct TimelinePane: View {
                     .accessibilityLabel("Playhead")
                     .accessibilityValue(String(format: "%.2f seconds", model.playhead))
             }
+            .labelStyle(.iconOnly)
+            .buttonStyle(PeloraButtonStyle(kind: .quiet, size: .icon))
             .padding(.horizontal, 16)
             .padding(.top, 8)
 

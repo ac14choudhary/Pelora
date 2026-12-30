@@ -132,6 +132,7 @@ struct PeloraHarness {
         var extras = try await extraChecks(document: reloaded, project: project, root: root)
         extras.append(contentsOf: try await backgroundChecks(document: reloaded, project: project, root: root))
         extras.append(contentsOf: await previewChecks(document: reloaded, project: project))
+        extras.append(contentsOf: await motionPlaybackChecks(document: reloaded, project: project))
         results.append(contentsOf: extras)
         failed += extras.filter { ($0["ok"] as? Bool) != true }.count
 
@@ -723,6 +724,9 @@ struct PeloraHarness {
         if KitButtonSize.default.horizontalPadding != 16 { reasons.append("default button padding is not 16") }
         if KitButtonSize.sm.horizontalPadding != 12 { reasons.append("small button padding is not 12") }
         if KitButtonSize.lg.horizontalPadding != 32 { reasons.append("large button padding is not 32") }
+        if KitButtonSize.icon.height != 36 || KitButtonSize.icon.horizontalPadding != 0 || KitButtonSize.icon.fontSize != 15 {
+            reasons.append("timeline icon metrics changed")
+        }
         if KitTokens.radius != 8 { reasons.append("radius is not 0.5rem") }
         if KitTokens.hairline != 1 { reasons.append("border is not a 1px hairline") }
         if KitButtonSize.default.fontSize != 14 { reasons.append("default button type is not 14") }
@@ -740,6 +744,71 @@ struct PeloraHarness {
     }
 
     private static func simulateSlowFrame() { Thread.sleep(forTimeInterval: 0.16) }
+
+    @MainActor
+    static func motionPlaybackChecks(document: ProjectDocument, project: URL) async -> [[String: Any]] {
+        let model = AppModel(persistsPreferences: false)
+        model.document = document
+        model.projectURL = project
+        model.document.style = StageStyle()
+        model.document.zooms = []
+        model.document.takes[0].cursor = CursorTrack()
+        model.isPlaying = true
+        let renderer = PreviewRenderer()
+        var checks: [[String: Any]] = []
+
+        func frame(_ time: Double) async -> CGImage? {
+            model.playhead = time
+            guard let request = PreviewRequest(model: model) else { return nil }
+            return await renderer.render(request)
+        }
+
+        // The left border covers the full height, including the moving grass.
+        // Compare it separately from the recording. Allow one level of GPU
+        // rounding in the blurred output when comparing identical phases.
+        func margin(_ time: Double) async -> [UInt8]? {
+            guard let image = await frame(time), image.width == 1024,
+                  let strip = image.cropping(to: CGRect(x: 0, y: 0, width: 64, height: image.height)) else { return nil }
+            return rgba(strip)
+        }
+
+        for preset in [MotionPreset.drift, .symbols, .night] {
+            model.document.style.background = BackgroundStyle(kind: .motion, motion: MotionBackground(preset: preset))
+            model.finish.backgroundBlur = preset == .night ? 0.55 : 0
+            let name = "\(preset) playback, backward seek and zero speed"
+            guard let first = await margin(0) else {
+                checks.append(["feature": name, "ok": false, "reasons": ["Missing first frame"]])
+                continue
+            }
+            func changes(_ pixels: [UInt8]?) -> Int {
+                guard let pixels, pixels.count == first.count else { return -1 }
+                return zip(first, pixels).reduce(0) { count, pair in
+                    count + (abs(Int(pair.0) - Int(pair.1)) > 1 ? 1 : 0)
+                }
+            }
+            var continuous = true
+            for tick in 1...12 {
+                if await frame(Double(tick) / 60) == nil { continuous = false }
+            }
+            let later = changes(await margin(1))
+            let replay = changes(await margin(0))
+            model.document.style.background.motion?.speed = 0
+            let still = changes(await margin(1))
+            checks.append(["feature": name, "movingChannels": later, "seekDifferences": replay,
+                           "stillDifferences": still, "ok": continuous && later > 300 && replay == 0 && still == 0])
+        }
+
+        // The synthetic take is red only at the top left. A flipped crop, stale
+        // buffer or missing screen layer must fail even if the background moves.
+        model.finish.crop = Rect2(x: 0.05, y: 0.05, width: 0.4, height: 0.4)
+        let playing = await frame(0.25)
+        model.isPlaying = false
+        let paused = await frame(0.25)
+        checks.append(["feature": "Cropped decoder surface and paused frame show the same subject",
+                       "ok": playing?.width == 1024 && paused?.width == 1280 &&
+                           playing.map(looksZoomedTowardTopLeft) == true && paused.map(looksZoomedTowardTopLeft) == true])
+        return checks
+    }
 
     @MainActor
     static func previewChecks(document: ProjectDocument, project: URL) async -> [[String: Any]] {

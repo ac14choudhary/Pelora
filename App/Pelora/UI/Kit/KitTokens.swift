@@ -51,10 +51,11 @@ enum KitButtonSize {
     case `default`
     case sm
     case lg
+    case icon
 
     var height: CGFloat {
         switch self {
-        case .default: return 36
+        case .default, .icon: return 36
         case .sm: return 32
         case .lg: return 40
         }
@@ -65,6 +66,7 @@ enum KitButtonSize {
         case .default: return 16
         case .sm: return 12
         case .lg: return 32
+        case .icon: return 0
         }
     }
 
@@ -72,6 +74,7 @@ enum KitButtonSize {
         switch self {
         case .sm: return 12
         case .default, .lg: return 14
+        case .icon: return 15
         }
     }
 }
