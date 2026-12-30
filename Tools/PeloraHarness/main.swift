@@ -690,6 +690,14 @@ struct PeloraHarness {
         model.projectURL = project
         let renderer = PreviewRenderer()
         var results: [[String: Any]] = []
+        var probes = 0
+        let detected = await PermissionCenter.waitForScreenGrant(attempts: 5, interval: .zero) {
+            probes += 1
+            return probes == 3
+        }
+        let timedOut = await PermissionCenter.waitForScreenGrant(attempts: 2, interval: .zero) { false }
+        results.append(["feature": "Detect a grant while Settings stays open, stop on denial or timeout",
+                        "ok": detected && probes == 3 && !timedOut])
         let userDenied = NSError(domain: SCStreamErrorDomain, code: SCStreamError.Code.userDeclined.rawValue)
         let unrelated = NSError(domain: "PeloraHarness", code: userDenied.code)
         results.append(["feature": "Screen access can recover after stale preflight", "ok":

@@ -184,12 +184,16 @@ final class AppModel {
             windows = sources.windows
             audioApps = sources.apps
             screenAccess = .discovered(displays: displays.count)
+            if screenAccess == .ready {
+                PermissionCenter.log.notice("ScreenCaptureKit access verified. A display is available.")
+            }
         } catch {
             guard revision == sourceRevision else { return }
             displays = []
             windows = []
             audioApps = []
             screenAccess = .failure(error)
+            PermissionCenter.log.notice("ScreenCaptureKit source query failed with code \((error as NSError).code, privacy: .public).")
         }
     }
 
@@ -240,6 +244,7 @@ final class AppModel {
             mainWindow?.orderOut(nil)
             lastRecordingOptions = options
             try await capture.start(options, into: project)
+            PermissionCenter.log.notice("Capture started.")
             elapsed = 0
             isRecording = true
             setRecordingBarVisible(showRecordingControls)
@@ -258,11 +263,12 @@ final class AppModel {
             setRecordingBarVisible(false)
             if ScreenAccess.failure(error) == .denied {
                 screenAccess = .denied
-                lastError = "macOS declined this capture. Check access or choose a source with the macOS picker."
+                lastError = nil
+                statusMessage = "macOS declined this capture. Check access or use the macOS picker."
             } else {
                 lastError = error.localizedDescription
+                statusMessage = error.localizedDescription
             }
-            statusMessage = lastError ?? error.localizedDescription
         }
     }
 

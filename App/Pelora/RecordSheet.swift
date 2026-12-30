@@ -54,6 +54,7 @@ struct RecordSheet: View {
     @State private var video = AVCaptureDevice.authorizationStatus(for: .video)
     @AppStorage("requestedScreenRecording") private var requested = false
     @State private var picking = false
+    @State private var accessAttempt = 0
 
     var body: some View {
         VStack(spacing: 0) {
@@ -136,6 +137,12 @@ struct RecordSheet: View {
         .tint(PeloraTheme.lagoon)
         .background(PeloraTheme.paper)
         .task { await refresh() }
+        .task(id: accessAttempt) {
+            guard requested || accessAttempt > 0 else { return }
+            guard !screen, !picking, !model.busy, mode != .device else { return }
+            guard await PermissionCenter.waitForScreenGrant(), !screen, !loading else { return }
+            await refresh(force: true)
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             guard !picking, !model.busy else { return }
             Task { await refresh() }
@@ -236,6 +243,7 @@ struct RecordSheet: View {
     }
 
     private func requestScreen() {
+        accessAttempt += 1
         if requested {
             PermissionCenter.openScreenRecordingSettings()
         } else {
@@ -294,14 +302,15 @@ struct RecordSheet: View {
                     if !screen {
                         Button("Check again") {
                             requested = true
+                            accessAttempt += 1
                             Task { await refresh(force: true) }
                         }
-                            .buttonStyle(.link).font(PeloraTheme.label).disabled(loading)
+                        .buttonStyle(.link).font(PeloraTheme.label).disabled(loading)
                     }
                 }
                 if !screen && !loading && (requested || model.screenAccess == .denied) {
                     HStack(spacing: 8) {
-                        Text("Enable Pelora under Screen & System Audio Recording, then check again. If macOS asks, quit and reopen this copy.")
+                        Text("Already on? Select Pelora in Settings and click −. Use + to add this copy, then quit and reopen Pelora.")
                             .font(PeloraTheme.label).fixedSize(horizontal: false, vertical: true)
                         Button("Show app") { NSWorkspace.shared.activateFileViewerSelecting([Bundle.main.bundleURL]) }
                             .buttonStyle(.link).font(PeloraTheme.label)

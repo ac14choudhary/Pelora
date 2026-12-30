@@ -54,6 +54,8 @@ For a single display or window, choose **Choose display & record** or **Choose w
 
 To enable the built-in source lists, floating display controls and area selection, click **Allow** beside **Screen & System Audio Recording**. In System Settings, enable Pelora under **Privacy & Security → Screen & System Audio Recording**. Return to Pelora and click **Check again**. If macOS offers **Quit & Reopen**, use it. If an earlier build is listed, **Show app** reveals the running copy in Finder so you can add that exact app with the **+** button in Settings. Screen Sharing under General is a separate feature.
 
+If the switch stays on but Pelora reports a denial after a rebuild, the stored authorization may belong to an older signed copy. Quit Pelora, select its entry under **Screen & System Audio Recording**, remove it with **−**, and add the current application with **+**. Enable it and reopen that same copy. Keep using the configured signing identity to retain access across builds. This does not require changing Accessibility or resetting other apps.
+
 The following permissions apply to the sources you select.
 
 | Permission | Why Pelora asks |

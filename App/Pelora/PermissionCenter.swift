@@ -4,8 +4,27 @@ import ApplicationServices
 import CoreGraphics
 import Foundation
 import ScreenCaptureKit
+import OSLog
 
 enum PermissionCenter {
+    // Never log names, selections or screen contents.
+    static let log = Logger(subsystem: "app.pelora.studio", category: "ScreenAccess")
+
+    /// While the user changes Settings, check for a grant without repeatedly
+    /// asking for access. The caller still validates it with ScreenCaptureKit.
+    @MainActor
+    static func waitForScreenGrant(
+        attempts: Int = 45, interval: Duration = .seconds(2),
+        check: () -> Bool = screenAccessHint
+    ) async -> Bool {
+        for _ in 0..<attempts {
+            do { try await Task.sleep(for: interval) } catch { return false }
+            if Task.isCancelled { return false }
+            if check() { return true }
+        }
+        return false
+    }
+
     static func screenAccessHint() -> Bool {
         CGPreflightScreenCaptureAccess()
     }
