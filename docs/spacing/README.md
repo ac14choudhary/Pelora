@@ -62,3 +62,13 @@ Ayush reported that Pelora still blocked recording after he granted sharing perm
 The launcher keeps a 24 pt inset on either side, leaving 508 pt for the selector or the 76 pt picker help panel. Its 12 pt inner padding leaves 484 pt for the explanation. The 16 pt gap separates it from the input switches. The permission rows are 22 pt high with 4 pt gaps. Labels use 12 pt text and an estimated 15 pt line box. The 42 pt action stays fixed above a 16 pt bottom inset while the content scrolls at 556 × 510 pt.
 
 The annotated native views use 2× backing scale. Arrows measure boxes in points. The test process could enumerate a display. The denied state is simulated to check the recovery controls without changing system permissions. A live user grant for the installed copy still needs confirmation.
+
+## v6 · When the switch stays on
+
+Ayush reported that System Settings kept the Pelora switch on while the recorder still asked for access. The system log showed that macOS was checking an older build’s signature. No new sizing preference was given.
+
+[Earlier instructions](denied-v5.png) · [Recovery, 556 × 600](denied-v6.png) · [Compact recovery, 556 × 510](compact-v6.png)
+
+The revised two-line explanation tells users how to replace the old entry and locate the current copy. It uses a 12 pt label and approximately 15 pt line boxes inside the 508 pt content column. The 24 pt shared inset, 22 pt permission row and 4 pt gaps are unchanged. At 510 pt high, the instructions scroll while the 42 pt recording action stays visible. Arrows on these 2× native renders indicate layout boxes in points.
+
+The denial state was simulated for sizing. Review whether the short instructions make it clear that the existing entry can refer to an older build.
