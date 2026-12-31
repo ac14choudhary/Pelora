@@ -13,14 +13,14 @@ struct DashboardView: View {
                     .font(.system(size: 30, weight: .semibold, design: .serif))
                 Spacer()
                 Button("Open film", systemImage: "folder") { model.openProject() }
-                    .kitTooltip("Open a saved Pelora film (⌘O)")
+                    .toolbarTip("Open film", "Choose a saved Pelora film to edit.", shortcut: "⌘O")
                 Button { model.presentRecorder() } label: {
                     HStack(spacing: 6) {
                         Image(systemName: "record.circle").foregroundStyle(PeloraTheme.clayInk)
                         Text("Record screen")
                     }
                 }
-                .kitTooltip("Set up a new recording (⌘N)")
+                .toolbarTip("Record screen", "Choose what to record and set up your camera and audio.", shortcut: "⌘N")
             }
             .buttonStyle(PeloraButtonStyle())
             .frame(height: 40)
@@ -35,6 +35,7 @@ struct DashboardView: View {
                     Button("Dismiss", systemImage: "xmark") { model.lastError = nil }
                         .labelStyle(.iconOnly)
                         .buttonStyle(PeloraButtonStyle(kind: .quiet, size: .icon))
+                        .toolbarTip("Dismiss", "Close this error message.")
                 }
                 .foregroundStyle(PeloraTheme.clayInk)
             }
@@ -48,7 +49,7 @@ struct DashboardView: View {
                             model.adoptRecoveredTake()
                         }
                         .buttonStyle(PeloraButtonStyle(kind: .quiet, size: .sm))
-                        .help(message)
+                        .toolbarTip("Recover take", message)
                     }
                 }
                 .frame(height: 32)

@@ -227,3 +227,16 @@ The 2× SwiftUI captures use macOS points and synthetic inputs. The 16 pt side i
 The 11 pt motion names sit on 14 pt lines, 4 pt below each 44 pt thumbnail. The six 36 pt pointer targets in each compact row use 4 pt gutters and leave 4 pt for rounding and flexible columns. At 12 pt, slider labels take 15 pt of height with a 4 pt gap before the 24 pt target. The 12 pt group gaps keep the size choices closer to their slider than to the next switch. Each 14 pt section heading sits in a 44 pt row. The phrase field uses 13 pt text. Its 12 pt helper wraps to two 15 pt lines.
 
 Offscreen input checks covered shape overrides, the size limits and reset, selecting a motion variation, shuffle, loop, selecting clips at two scales, clearing phrases and changing the two audio levels independently. The preview and export checks used synthetic video and tones.
+
+## v15 · Hover help for the header and inspector
+
+Ayush said the tools at the top right were hard to identify and asked for tooltips explaining each action. The [previous editor](timeline-v14.png) depended on macOS help, and the inspector tabs supplied only a name. The new tips give an action or tool name, a description and a shortcut where available. Undo, Redo and Export explain unavailable states. Ayush has not reviewed the hover delay or text density yet.
+
+| Native example | Button height | Tooltip width | Inner width | Window edge clearance |
+| --- | ---: | ---: | ---: | ---: |
+| [Privacy at 980 × 640](tooltip-inspector-v15.png) | 32 | 224 | 200 | 12 |
+| [Export at 1260 × 760](tooltip-header-v15.png) | 36 | 224 | 200 | 12 |
+
+All dimensions are macOS points from 2× SwiftUI captures of synthetic films. The guides measure layout boxes. The dotted line marks the shared text inset 12 pt inside the tooltip. Both examples have a 6 pt gap below the control and 9 pt vertical padding. The 12 pt semibold heading and 12 pt regular explanation use 15 pt lines separated by 4 pt. Two lines of explanation give a total height of 67 pt. The inspector buttons measure 30 × 32 pt in the compact window and 32 × 32 pt in the wide one. The 2 pt gaps keep eight buttons in the row.
+
+The original toolbar and stage sizes stay fixed. A 240 ms hover delay avoids showing every tip when moving across the row. The bubble shifts left near the window edge, takes no clicks and closes on exit, click, key press, scrolling or loss of window focus. Offscreen tests checked both sizes, the rightmost tab, cancelled hovers, disabled Undo and Export, and clicking through to all eight tabs.

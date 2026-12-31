@@ -5,6 +5,19 @@ enum InspectorTab: String, CaseIterable {
     case frame = "Canvas", clip = "Clip", zoom = "Zoom", pointer = "Pointer"
     case camera = "Camera", audio = "Audio", captions = "Captions", privacy = "Privacy"
 
+    var explanation: String {
+        switch self {
+        case .frame: "Choose a background, adjust the frame or crop the video."
+        case .clip: "Trim the selected clip, change its speed or add annotations."
+        case .zoom: "Set when to zoom in and how the view follows the pointer."
+        case .pointer: "Change the cursor’s shape, size, movement and click effects."
+        case .camera: "Position your camera video and adjust its layout and effects."
+        case .audio: "Balance your microphone, video audio and music."
+        case .captions: "Edit subtitles and show keyboard shortcuts in the video."
+        case .privacy: "Cover sensitive text, blur faces or hide part of the screen."
+        }
+    }
+
     var icon: String {
         switch self {
         case .frame: "rectangle.inset.filled"
@@ -43,7 +56,7 @@ struct InspectorPane: View {
                     .onHover { hoveredTab = $0 ? tab : (hoveredTab == tab ? nil : hoveredTab) }
                     .accessibilityLabel(tab.rawValue)
                     .accessibilityAddTraits(active ? .isSelected : [])
-                    .kitTooltip(tab.rawValue)
+                    .toolbarTip(tab.rawValue, tab.explanation)
                 }
             }
             .padding(.horizontal, 9)
@@ -120,7 +133,7 @@ struct InspectorPane: View {
                 }
                 .labelStyle(.iconOnly)
                 .buttonStyle(PeloraButtonStyle(kind: .quiet, size: .icon))
-                .kitTooltip("Match the canvas to this take’s aspect ratio")
+                .toolbarTip("Match take", "Set the canvas shape to the closest match for this take.")
             }
             slider("Corners", value: $model.document.style.cornerRadius, range: 0...0.08)
             slider("Inset", value: $model.document.style.inset, range: 0...0.06)
@@ -173,7 +186,7 @@ struct InspectorPane: View {
         }
     }
 
-    private func backgroundType(_ kind: BackgroundKind, _ title: String, _ icon: String) -> some View {
+    private func backgroundType(_ kind: BackgroundKind, _ title: String, _ icon: String, _ explanation: String) -> some View {
         let active = model.document.style.background.kind == kind
         return Button {
             guard !active else { return }
@@ -193,18 +206,18 @@ struct InspectorPane: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title + " background")
-        .kitTooltip(title + " background")
+        .toolbarTip(title + " background", explanation)
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     @ViewBuilder private var backgroundPicker: some View {
         let style = model.document.style.background
         HStack(spacing: 4) {
-            backgroundType(.motion, "Motion", "waveform.path")
-            backgroundType(.generated, "Gallery", "square.grid.2x2")
-            backgroundType(.solid, "Solid", "square.fill")
-            backgroundType(.gradient, "Gradient", "circle.lefthalf.filled")
-            backgroundType(.image, "Image", "photo")
+            backgroundType(.motion, "Motion", "waveform.path", "Choose an animation and set its speed.")
+            backgroundType(.generated, "Gallery", "square.grid.2x2", "Browse the built-in still backgrounds.")
+            backgroundType(.solid, "Solid", "square.fill", "Pick a single color for the canvas.")
+            backgroundType(.gradient, "Gradient", "circle.lefthalf.filled", "Blend two colors behind the video.")
+            backgroundType(.image, "Image", "photo", "Use an image from your Mac.")
         }
         switch style.kind {
         case .motion:

@@ -144,6 +144,7 @@ struct PeloraSection<Content: View>: View {
             .onHover { hovering = $0 }
             .accessibilityLabel("\(title) section")
             .accessibilityValue(open ? "Expanded" : "Collapsed")
+            .help(open ? "Collapse \(title)" : "Expand \(title)")
             if open {
                 VStack(alignment: .leading, spacing: 12) { content }
                     .frame(maxWidth: .infinity, alignment: .leading)

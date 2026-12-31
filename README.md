@@ -38,7 +38,7 @@ Use the sidebar icons at either end of the toolbar to hide or restore [Clips](do
 - Click or drag **Seek** to position the playhead. The scissors become available inside a clip. Drag a selected clip’s edge to preview the trim. The arrows in the header undo or redo edits, including clip reordering and trimming.
 - Click the magnifying glass with a plus sign (**Add zoom**) to start a fixed zoom at the playhead and preview its midpoint. To edit an existing zoom, click its block in the Zooms lane or select it from the Zoom list. Manual edits are kept when you rebuild automatic zooms.
 - Choose **MP4** or **MOV** and **60 fps** for smooth motion. The editor targets 60 Hz and uses a smaller preview during playback. Export uses the resolution selected in the export sheet.
-- The inspector shows eight tools in a single row. Hover for names, and click a section heading to collapse it. It groups clip edits and annotations under **Clip**, cursor styling under **Pointer**, and webcam placement under **Camera**. **Audio**, **Captions** and **Privacy** each have their own tab. Keyboard shortcut overlays are under **Captions**.
+- The inspector shows eight tools in a single row. Hover over a tool or header button for a description and its shortcut when available. Disabled Undo, Redo and Export buttons explain what is missing. Click a section heading to collapse it. It groups clip edits and annotations under **Clip**, cursor styling under **Pointer**, and webcam placement under **Camera**. **Audio**, **Captions** and **Privacy** each have their own tab. Keyboard shortcut overlays are under **Captions**.
 
 ### Editing a walkthrough
 
@@ -198,6 +198,8 @@ On a Mac you can also build the app and run the export pipeline harness, which f
 xcodebuild -project Pelora.xcodeproj -scheme Pelora -configuration Debug -destination 'platform=macOS' build
 Tools/verify-pipeline.sh /tmp/pelora-harness
 ```
+
+On macOS, `Tools/verify-pipeline.sh --tooltips` checks the header and inspector hover areas and tooltip rendering at compact and wide editor sizes using a synthetic film.
 
 The macOS app target itself has to be built with Xcode. `swift test` covers `PeloraCore` only.
 

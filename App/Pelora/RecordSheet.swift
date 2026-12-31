@@ -66,9 +66,11 @@ struct RecordSheet: View {
                 if model.document.takes.isEmpty {
                     Button("Dashboard", systemImage: "chevron.left") { model.presentDashboard() }
                         .keyboardShortcut(.cancelAction)
-                        .kitTooltip("Return to the dashboard to import a video or open a film")
+                        .toolbarTip("Dashboard", "Return to recent films and video import.", shortcut: "Esc")
                 } else {
-                    Button("Back to editor") { model.showRecorder = false }.keyboardShortcut(.cancelAction)
+                    Button("Back to editor") { model.showRecorder = false }
+                        .keyboardShortcut(.cancelAction)
+                        .toolbarTip("Back to editor", "Return to your film without recording a new take.", shortcut: "Esc")
                 }
             }
             .buttonStyle(PeloraButtonStyle(kind: .quiet))
@@ -76,10 +78,10 @@ struct RecordSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack(spacing: 8) {
-                        source(.display, "Display", "display")
-                        source(.window, "Window", "macwindow")
-                        source(.area, "Area", "viewfinder")
-                        source(.device, "Device", "iphone")
+                        source(.display, "Display", "display", "Record everything on a chosen display.")
+                        source(.window, "Window", "macwindow", "Record a single app window.")
+                        source(.area, "Area", "viewfinder", "Record a rectangular part of the screen.")
+                        source(.device, "Device", "iphone", "Record the screen of a connected iPhone or iPad.")
                     }
                     target
                     VStack(spacing: 0) {
@@ -174,7 +176,7 @@ struct RecordSheet: View {
         }
     }
 
-    private func source(_ value: RecordMode, _ title: String, _ icon: String) -> some View {
+    private func source(_ value: RecordMode, _ title: String, _ icon: String, _ explanation: String) -> some View {
         let active = mode == value
         return Button {
             mode = value
@@ -193,6 +195,7 @@ struct RecordSheet: View {
                 RoundedRectangle(cornerRadius: 12).strokeBorder(
                     active ? PeloraTheme.lagoon : PeloraTheme.line, lineWidth: active ? 2 : 1))
         }.buttonStyle(.plain).accessibilityAddTraits(active ? .isSelected : [])
+            .toolbarTip(title, explanation)
     }
 
     private func input(_ title: String, _ icon: String, _ value: Binding<Bool>) -> some View {

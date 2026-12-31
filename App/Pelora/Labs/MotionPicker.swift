@@ -60,7 +60,7 @@ struct MotionPicker: View {
         .background(PeloraTheme.paper, in: RoundedRectangle(cornerRadius: 7))
         .accessibilityLabel("Motion collections and favorites")
         .accessibilityValue(active.family.rawValue)
-        .help("Choose a collection or a favorite background")
+        .toolbarTip("Motion collections", "Browse animations and your saved favorites.")
     }
 
     var body: some View {
@@ -71,12 +71,12 @@ struct MotionPicker: View {
                 .labelStyle(.titleAndIcon)
             Button(favoriteAction, systemImage: starred ? "star.fill" : "star", action: toggleFavorite)
                 .foregroundStyle(starred ? PeloraTheme.clayInk : PeloraTheme.mute)
-                .kitTooltip(favoriteAction)
+                .toolbarTip(favoriteAction, starred ? "Remove this animation from your favorites." : "Find this animation later in the collection menu.")
             Button("Shuffle backgrounds", systemImage: "shuffle") {
                 let alternatives = MotionPreset.allCases.filter { $0 != selection.preset }
                 if let next = alternatives.randomElement() { choose(next) }
             }
-            .kitTooltip("Try a different background from any collection")
+            .toolbarTip("Shuffle backgrounds", "Pick another animation and keep the same speed.")
         }
         .labelStyle(.iconOnly)
         .buttonStyle(PeloraButtonStyle(kind: .quiet, size: .icon))
