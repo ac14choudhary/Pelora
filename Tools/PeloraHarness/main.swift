@@ -1247,6 +1247,26 @@ struct PeloraHarness {
                            first.time == third.time && regularImage?.width == 818 && regularImage?.height == 460 &&
                            expandedImage?.width == 2560 && expandedImage?.height == 1440 &&
                            activeImage?.width == 1920 && activeImage?.height == 1080])
+        // Continuously resize during playback, then pause at a larger size.
+        // The visible image must make progress before the drag finishes.
+        let frames = StageFrames()
+        var seen = Set<Int>()
+        for tick in 0..<90 {
+            model.playhead = 0.25 + Double(tick) / 240
+            let resizing = PreviewViewport(available: CGSize(width: 640 + tick * 4, height: 640),
+                                           aspect: .wide, displayScale: 1)
+            frames.submit(PreviewRequest(model: model, viewport: resizing))
+            try? await Task.sleep(for: .milliseconds(5))
+            if let image = frames.image { seen.insert(image.width) }
+        }
+        model.isPlaying = false
+        frames.submit(PreviewRequest(model: model, viewport: expanded))
+        for _ in 0..<200 where frames.image?.width != 2560 {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        checks.append(["feature": "Live panel resize advances playback and restores full detail on pause",
+                       "sizes": seen.count,
+                       "ok": seen.count > 1 && frames.image?.width == 2560 && frames.image?.height == 1440])
         return checks
     }
 

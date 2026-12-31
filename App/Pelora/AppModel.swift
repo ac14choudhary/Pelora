@@ -25,6 +25,7 @@ final class AppModel {
         self.projectsFolder = projectsFolder ?? movies.appendingPathComponent("Pelora", isDirectory: true)
         self.makeAudioPlayer = makeAudioPlayer
         self.persistsPreferences = persistsPreferences
+        self.panels = EditorPanels(defaults: persistsPreferences ? .standard : nil)
         capture.onStreamStopped = { [weak self] in
             guard let self, self.isRecording, !self.isStopping else { return }
             Task { await self.finishRecording() }
@@ -127,6 +128,7 @@ final class AppModel {
         waveforms.removeAll()
     }
 
+    let panels: EditorPanels
     var showsClips = true
     var showsTimelineTracks = true
     var showsInspector = true

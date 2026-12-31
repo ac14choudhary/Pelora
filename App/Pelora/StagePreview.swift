@@ -181,7 +181,9 @@ final class StageFrames {
                 let start = CACurrentMediaTime()
                 let result = await renderer.render(frame)
                 guard directory == job.directory else { continue }
-                if let next = pending, next.document != job.document || next.canvas != job.canvas ||
+                // A live divider drag can change the canvas on every tick. Present
+                // the in-flight frame during playback while the newest size renders.
+                if let next = pending, next.document != job.document || (!job.playing && next.canvas != job.canvas) ||
                     next.playing != job.playing ||
                     abs(next.time - job.time) > 0.5 {
                     continue

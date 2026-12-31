@@ -28,6 +28,10 @@ Projects are saved as `.pelora` packages under `~/Movies/Pelora`.
 
 New films start at **1920 × 1080**. Use the size menu at the top of the editor to change the aspect ratio or resolution. The shape button beside **Canvas → Frame → Shape** matches the selected take. Opening a saved film or adding a recording keeps the film’s chosen dimensions.
 
+**Resize the editor.** Drag the divider beside Clips or the inspector sideways. Drag the line directly below the preview up or down to resize the timeline. The grip highlights on hover. Double-click a divider to restore its default. With a divider focused, use the arrow keys to move it or Return to reset it.
+
+Pelora remembers your [panel sizes](docs/spacing/panels-v18.png) on this Mac across films. A smaller window temporarily limits them to leave space for the video. If tracks no longer fit, scroll over the tracks to reach the others. Playback and Seek stay in place. Resizing does not change your film or its export resolution.
+
 Use the sidebar icons at either end of the toolbar to hide or restore [Clips](docs/spacing/rail-v12.png) and the [inspector](docs/spacing/inspector-v12.png). The chevron by the playback time hides timeline tracks while leaving Play, Stop and Seek available. [See the larger preview](docs/spacing/focus-v12.png). Selecting a clip or zoom opens its inspector again.
 
 - Drag the six dots on the left of the floating bar to move it. The red square finishes recording and opens the editor. The eye icon hides it for the current take. Click Pelora’s menu bar icon and choose **Show recording controls** to restore it. To start without the bar, turn off **Recording options → Show floating controls**.
@@ -205,7 +209,7 @@ zsh Tools/verify-pipeline.sh "$(mktemp -d)"
 
 Set `PELORA_FFMPEG` and `PELORA_FFPROBE` to the executable paths if they are outside `/opt/homebrew/bin`. The recording checks use generated frames and audio without opening capture devices.
 
-On macOS, `Tools/verify-pipeline.sh --tooltips` checks the header and inspector hover areas and tooltip rendering at compact and wide editor sizes using a synthetic film.
+On macOS, `Tools/verify-pipeline.sh --tooltips` checks the header and inspector tooltips at compact and wide editor sizes. It also tests divider drags, double-click reset, keyboard and accessibility adjustments, layout persistence, and hiding and restoring panels using a synthetic film.
 
 The macOS app target itself has to be built with Xcode. `swift test` covers `PeloraCore` only.
 

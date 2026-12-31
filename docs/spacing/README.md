@@ -268,3 +268,17 @@ Ayush asked for a complete functional audit. The audit found that the GIF sheet 
 | [Previous music row](music-before-v17.png) and [music attached](music-after-v17.png) | 288 pt | 256 pt | Replace and Remove share the original 32 pt row. |
 
 The export sheets have 24 pt insets. A 12 pt label uses a 15 pt line box, then a 6 pt gap before the 36 pt menu. The 12 pt gaps between groups make each label sit closer to its own control. In the 1260 × 848 pt editor, the audio inspector has 16 pt side insets. The row uses 208 pt for Replace, 8 pt for the gap and 40 pt for Remove. Measurements follow layout boxes in 2× SwiftUI renders of a generated film. The dotted line marks the shared left inset.
+
+## v18 · Resizable editor panels
+
+Ayush asked for control over the widths of Clips and the inspector and the height of the layers below the preview. The existing layout provided two fixed sets of widths. It grew the timeline automatically as tracks appeared. The new layout keeps those defaults until a divider moves. The grip size and panel limits are initial choices awaiting Ayush’s review.
+
+| Rendered editor | Clips | Preview column | Width inside stage insets | Inspector | Timeline |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| [Before, 1260 × 760](panels-before-v18.png) | 120 pt | 850 pt | 818 pt | 288 pt | 184 pt |
+| [After dragging, 1260 × 760](panels-v18.png) | 192 pt | 706 pt | 674 pt | 360 pt | 262 pt |
+| [Minimum widths, 980 × 640](panels-compact-v18.png) | 96 pt | 626 pt | 594 pt | 256 pt | 150 pt |
+
+These are 2× SwiftUI renders of the same synthetic film. The dotted line marks the 16 pt inset shared by the preview and the first playback button. Each panel divider takes up 1 pt. The hit area extends 5 pt into each neighboring panel, so the pointer can catch it without adding empty space between columns. The idle grip measures 32 × 3 pt and grows to 44 × 5 pt on hover. The inspector uses 16 pt side insets. Clip posters use 12 pt side insets.
+
+Clips can span 96 to 320 pt and the inspector can span 256 to 460 pt when the center column has at least 524 pt left. The timeline starts at 150 pt at its shortest and leaves at least 224 pt for the stage. Its 36 pt controls and 24 pt seek row stay 6 pt apart. Larger panels give each track more height. Smaller panels let the tracks scroll. The editor stores these choices locally and double-clicking one divider restores its automatic size.

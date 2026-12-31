@@ -9,8 +9,26 @@ struct TimelinePane: View {
     @State private var pinchStart: Double?
     @State private var trimOrigin: (clip: Clip, total: Double)?
 
+    private static let rowGap: CGFloat = 6
+    private static let laneHeight: CGFloat = 28
+    private static let soundHeight: CGFloat = 24
+
+    static func trackCount(for model: AppModel) -> Int {
+        3 + (model.document.layouts.isEmpty ? 0 : 1) + (model.document.captions.isEmpty ? 0 : 1)
+    }
+
+    private static func tracksHeight(_ count: Int) -> CGFloat {
+        soundHeight + CGFloat(count - 1) * (laneHeight + rowGap)
+    }
+
+    static func defaultHeight(compact: Bool, trackCount: Int) -> CGFloat {
+        let toolbar = 8 + KitButtonSize.icon.height
+        let seek: CGFloat = 24
+        return toolbar + seek + 2 * rowGap + tracksHeight(trackCount) + (compact ? 8 : 12)
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Self.rowGap) {
             HStack(spacing: 8) {
                 Button(model.isPlaying ? "Pause" : "Play", systemImage: model.isPlaying ? "pause.fill" : "play.fill") {
                     model.togglePlayback()
@@ -44,12 +62,7 @@ struct TimelinePane: View {
                     .kitTooltip(model.repeatPreview ? "Stop looping after this play" : "Loop the preview")
                 Spacer(minLength: 0)
                 timelineScale
-                Text(String(format: "%.2f / %.2f s", model.playhead, model.document.timeline.outputDuration))
-                    .fixedSize()
-                    .font(PeloraTheme.mono)
-                    .foregroundStyle(PeloraTheme.mute)
-                    .accessibilityLabel("Playhead")
-                    .accessibilityValue(String(format: "%.2f seconds", model.playhead))
+                timeReadout
                 Button(model.showsTimelineTracks ? "Hide tracks" : "Show tracks",
                        systemImage: model.showsTimelineTracks ? "chevron.down" : "chevron.up") {
                     model.showsTimelineTracks.toggle()
@@ -77,7 +90,7 @@ struct TimelinePane: View {
             .padding(.horizontal, 16)
 
             if model.showsTimelineTracks {
-                tracks
+                trackList
             }
         }
         .padding(.bottom, compact ? 8 : 12)
@@ -94,6 +107,24 @@ struct TimelinePane: View {
         .onChange(of: model.document.timeline.outputDuration) { _, total in
             if trimOrigin == nil { model.viewport.reveal(model.playhead / max(0.001, total)) }
         }
+    }
+
+    private var timeReadout: some View {
+        let duration = model.document.timeline.outputDuration
+        return ViewThatFits(in: .horizontal) {
+            Text(String(format: "%.2f / %.2f s", model.playhead, duration)).fixedSize()
+            VStack(alignment: .trailing, spacing: 0) {
+                Text(String(format: "%.2f s", model.playhead))
+                Text(String(format: "/ %.2f s", duration))
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.8)
+        }
+        .font(PeloraTheme.mono)
+        .foregroundStyle(PeloraTheme.mute)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Playhead")
+        .accessibilityValue(String(format: "%.2f of %.2f seconds", model.playhead, duration))
     }
 
     private var timelineScale: some View {
@@ -115,12 +146,28 @@ struct TimelinePane: View {
         .kitTooltip("Zoom the timeline around the playhead. Seek still spans the whole film.")
     }
 
-    @ViewBuilder private var tracks: some View {
-        waveformLane
+    // Only the lanes scroll. Below their original height the play controls
+    // and seek bar stay put, and every clip keeps a usable trim target.
+    private var trackList: some View {
+        let count = Self.trackCount(for: model)
+        return GeometryReader { proxy in
+            let extra = max(0, proxy.size.height - Self.tracksHeight(count)) / CGFloat(count)
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: Self.rowGap) {
+                    tracks(extra: extra)
+                }
+            }
+            .scrollBounceBehavior(.basedOnSize, axes: .vertical)
+            .scrollIndicatorsFlash(trigger: proxy.size.height < Self.tracksHeight(count))
+        }
+    }
+
+    @ViewBuilder private func tracks(extra: CGFloat) -> some View {
+        waveformLane(height: Self.soundHeight + extra)
             .contentShape(Rectangle())
             .onTapGesture { model.inspector = .audio }
 
-        lane(title: "Film", color: PeloraTheme.lagoon) {
+        lane(title: "Film", height: Self.laneHeight + extra) {
             ForEach(Array(model.document.timeline.clips.enumerated()), id: \.element.id) { index, clip in
                 clipBlock(
                     start: model.document.timeline.outputStart(ofClipAt: index),
@@ -134,7 +181,7 @@ struct TimelinePane: View {
             playheadMark
         }
 
-        lane(title: "Zooms", color: PeloraTheme.clay) {
+        lane(title: "Zooms", height: Self.laneHeight + extra) {
             ForEach(model.document.zooms) { zoom in
                 ForEach(Array(model.document.timeline.outputSpans(takeID: zoom.takeID, sourceStart: zoom.sourceStart, sourceEnd: zoom.sourceEnd).enumerated()), id: \.offset) { _, span in
                     block(
@@ -152,7 +199,7 @@ struct TimelinePane: View {
         }
 
         if !model.document.layouts.isEmpty {
-            lane(title: "Layout", color: PeloraTheme.ink) {
+            lane(title: "Layout", height: Self.laneHeight + extra) {
                 ForEach(model.document.layouts) { layout in
                     block(
                         start: layout.outputStart,
@@ -170,7 +217,7 @@ struct TimelinePane: View {
             }
         }
         if !model.document.captions.isEmpty {
-            lane(title: "Words", color: PeloraTheme.ink) {
+            lane(title: "Words", height: Self.laneHeight + extra) {
                 ForEach(model.document.captions) { cue in
                     ForEach(Array(model.document.timeline.outputSpans(takeID: cue.takeID, sourceStart: cue.sourceStart, sourceEnd: cue.sourceEnd).enumerated()), id: \.offset) { _, span in
                         block(
@@ -190,7 +237,7 @@ struct TimelinePane: View {
         }
     }
 
-    private var waveformLane: some View {
+    private func waveformLane(height: CGFloat) -> some View {
         HStack(spacing: 8) {
             Text("Sound")
                 .font(PeloraTheme.caption.weight(.semibold))
@@ -200,19 +247,19 @@ struct TimelinePane: View {
                 FilmWaveform(timeline: model.document.timeline, takes: model.document.takes,
                              peaks: model.waveforms, viewport: model.viewport,
                              microphoneVolume: model.finish.microphoneVolume, videoVolume: model.finish.videoVolume)
-                    .frame(height: 24)
+                    .frame(height: height)
                     .clipped()
             } else {
                 Text("No waveform").font(PeloraTheme.caption)
                     .foregroundStyle(PeloraTheme.mute)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .frame(height: 24)
+                    .frame(height: height)
             }
         }
         .padding(.horizontal, 16)
     }
 
-    private func lane<Content: View>(title: String, color: Color, @ViewBuilder content: @escaping () -> Content) -> some View {
+    private func lane<Content: View>(title: String, height: CGFloat, @ViewBuilder content: @escaping () -> Content) -> some View {
         HStack(alignment: .center, spacing: 8) {
             Text(title)
                 .font(PeloraTheme.caption.weight(.semibold))
@@ -224,14 +271,14 @@ struct TimelinePane: View {
                         .fill(PeloraTheme.paper)
                     let fullWidth = proxy.size.width * model.viewport.scale
                     ZStack(alignment: .leading) { content() }
-                        .frame(width: fullWidth, height: 28, alignment: .leading)
+                        .frame(width: fullWidth, height: height, alignment: .leading)
                         .offset(x: -model.viewport.start * fullWidth)
-                        .frame(width: proxy.size.width, height: 28, alignment: .leading)
+                        .frame(width: proxy.size.width, height: height, alignment: .leading)
                         .clipped()
                         .contentShape(Rectangle())
                 }
             }
-            .frame(height: 28)
+            .frame(height: height)
         }
         .padding(.horizontal, 16)
         .accessibilityElement(children: .contain)
@@ -243,7 +290,7 @@ struct TimelinePane: View {
         return GeometryReader { proxy in
             Rectangle()
                 .fill(PeloraTheme.clayInk)
-                .frame(width: 2, height: 28)
+                .frame(width: 2, height: proxy.size.height)
                 .offset(x: proxy.size.width * model.playhead / total)
         }
         .zIndex(2)
@@ -263,7 +310,7 @@ struct TimelinePane: View {
                     .font(PeloraTheme.caption.weight(.medium))
                     .lineLimit(1)
                     .padding(.horizontal, min(selected ? 21 : 10, width / 3))
-                    .frame(width: width, height: 26, alignment: .leading)
+                    .frame(width: width, height: proxy.size.height - 2, alignment: .leading)
                     .background(selected ? PeloraTheme.lagoon : (hovering ? PeloraTheme.lagoon.opacity(0.28) : PeloraTheme.lagoon.opacity(0.18)))
                     .foregroundStyle(selected ? Color.white : PeloraTheme.ink)
                     .clipShape(RoundedRectangle(cornerRadius: PeloraTheme.radiusSmall, style: .continuous))
@@ -273,7 +320,7 @@ struct TimelinePane: View {
                         let left = edge == .start
                         Image(systemName: left ? "chevron.compact.left" : "chevron.compact.right")
                             .font(.system(size: 15, weight: .bold)).foregroundStyle(.white)
-                            .frame(width: grip, height: 26)
+                            .frame(width: grip, height: proxy.size.height - 2)
                             .background(Color.black.opacity(0.23), in: RoundedRectangle(cornerRadius: 6))
                             .contentShape(Rectangle())
                             .gesture(trimGesture(clip: clip, edge: edge, width: proxy.size.width, total: total))
@@ -323,7 +370,7 @@ struct TimelinePane: View {
         return GeometryReader { proxy in
             Rectangle()
                 .fill(PeloraTheme.clay)
-                .frame(width: 2, height: 22)
+                .frame(width: 2, height: proxy.size.height - 6)
                 .offset(x: proxy.size.width * time / total, y: 3)
         }
         .allowsHitTesting(false)
@@ -343,12 +390,12 @@ struct TimelinePane: View {
                     .font(PeloraTheme.caption.weight(.medium))
                     .lineLimit(1)
                     .padding(.horizontal, min(8, width / 4))
-                    .frame(width: width, height: 22, alignment: .leading)
+                    .frame(width: width, height: proxy.size.height - 6, alignment: .leading)
                     .background(selected ? PeloraTheme.lagoon : PeloraTheme.lagoon.opacity(0.18))
                     .background(PeloraTheme.paper)
                     .foregroundStyle(selected ? Color.white : PeloraTheme.ink)
                     .clipShape(RoundedRectangle(cornerRadius: PeloraTheme.radiusSmall, style: .continuous))
-                    .frame(height: 28)
+                    .frame(height: proxy.size.height)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

@@ -5,7 +5,7 @@ MAIN=("$ROOT"/Tools/PeloraHarness/*.swift)
 MODE=editor
 if [[ "${1:-}" == "--tooltips" ]]; then
   MODE=tooltips
-  MAIN=("$ROOT/Tools/TooltipChecks.swift")
+  MAIN=("$ROOT/Tools/TooltipChecks.swift" "$ROOT/Tools/PanelChecks.swift")
   shift
 elif [[ "${1:-}" == "--recording" ]]; then
   MODE=recording

@@ -60,30 +60,11 @@ struct RootView: View {
     }
 
     private var editor: some View {
-        GeometryReader { geo in
-            let compact = geo.size.width < 1240
-            VStack(spacing: 0) {
-                header
-                Divider().overlay(PeloraTheme.line)
-                HStack(spacing: 0) {
-                    if model.showsClips {
-                        TakeRail(model: model)
-                            .frame(width: compact ? 108 : 120)
-                        Divider().overlay(PeloraTheme.line)
-                    }
-                    VStack(spacing: 0) {
-                        StagePreview(model: model)
-                        Divider().overlay(PeloraTheme.line)
-                        TimelinePane(model: model, compact: compact)
-                    }
-                    if model.showsInspector {
-                        Divider().overlay(PeloraTheme.line)
-                        InspectorPane(model: model)
-                            .frame(width: compact ? 272 : 288)
-                    }
-                }
-                statusBar
-            }
+        VStack(spacing: 0) {
+            header
+            Divider().overlay(PeloraTheme.line)
+            EditorWorkspace(model: model)
+            statusBar
         }
         .background(PeloraTheme.paper)
         .focusEffectDisabled()
@@ -259,7 +240,7 @@ private final class KeyCatcher: NSView {
                 let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
                 guard modifiers.isEmpty else { return event }
                 if event.keyCode == 123 || event.keyCode == 124 {
-                    guard model.focusedSlider == nil else { return event }
+                    guard model.focusedSlider == nil, !(event.window?.firstResponder is PanelResizeHandle) else { return event }
                     model.stepFrame(event.keyCode == 123 ? -1 : 1)
                     return nil
                 }

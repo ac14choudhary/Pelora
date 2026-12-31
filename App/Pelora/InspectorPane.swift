@@ -232,7 +232,9 @@ struct InspectorPane: View {
                     } label: {
                         ZStack(alignment: .bottomTrailing) {
                             if let image = FrameComposer.wallpaperThumbnail(id: paper.id) {
-                                Image(decorative: image, scale: 2).resizable()
+                                Color.clear.overlay {
+                                    Image(decorative: image, scale: 2).resizable().scaledToFill()
+                                }
                             }
                             if selected {
                                 Image(systemName: "checkmark.circle.fill")

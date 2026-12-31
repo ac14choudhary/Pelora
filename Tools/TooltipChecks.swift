@@ -7,6 +7,7 @@ import SwiftUI
 struct TooltipChecks {
     static func main() {
         _ = NSApplication.shared
+        PanelChecks.run()
         let model = AppModel(persistsPreferences: false)
         model.document.appendTake(Take(name: "Demo", duration: 2, pixelWidth: 1920,
                                        pixelHeight: 1080, screenFile: "demo.mov"))

@@ -151,7 +151,10 @@ private struct ClipPoster: View {
                 try await Task.sleep(for: .milliseconds(100))
                 let generator = AVAssetImageGenerator(asset: AVURLAsset(url: request.url))
                 generator.appliesPreferredTrackTransform = true
-                generator.maximumSize = CGSize(width: 240, height: 240)
+                // Decode once for the largest 2× sidebar to keep wide posters
+                // sharp without decoding again on every drag event.
+                let pixels = (EditorLayout.maxClips - 24) * 2
+                generator.maximumSize = CGSize(width: pixels, height: pixels)
                 generator.requestedTimeToleranceBefore = .zero
                 generator.requestedTimeToleranceAfter = CMTime(seconds: 0.1, preferredTimescale: 600)
                 let result = try await generator.image(at: CMTime(seconds: request.time, preferredTimescale: 600))
