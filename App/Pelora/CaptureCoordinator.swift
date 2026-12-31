@@ -37,6 +37,25 @@ final class CaptureCoordinator {
         if case .device = options?.target { return true }
         return screen.canShowOverlays
     }
+    var previewScreen: NSScreen? {
+        switch options?.target {
+        case .display(let id), .area(let id, _):
+            return NSScreen.screens.first { ($0.deviceDescription[NSDeviceDescriptionKey("NSScreenNumber")] as? NSNumber)?.uint32Value == id }
+        case .window, .shared:
+            guard let primary = NSScreen.screens.first else { return nil }
+            let geometry = screen.geometry
+            let center = CGPoint(x: geometry.origin.x + geometry.size.width / 2,
+                                 y: primary.frame.maxY - geometry.origin.y - geometry.size.height / 2)
+            return NSScreen.screens.first { $0.frame.contains(center) }
+        default: return nil
+        }
+    }
+
+    func makeCameraPreview(mirrored: Bool) -> AVCaptureVideoPreviewLayer? {
+        guard isRecording, options?.camera == true, canShowOverlays else { return nil }
+        return camera.makePreview(mirrored: mirrored)
+    }
+
     private let cursor = CursorEventRecorder()
     private let camera = WebcamRecorder()
     private let microphone = MicrophoneRecorder()
@@ -106,7 +125,7 @@ final class CaptureCoordinator {
             }
 
             if options.camera {
-                try camera.start(
+                try await camera.start(
                     to: directory.appendingPathComponent("camera.mov"),
                     clock: clock,
                     height: options.cameraHeight,
@@ -168,6 +187,13 @@ final class CaptureCoordinator {
         guard let tracks = try? await movie.loadTracks(withMediaType: .video), !tracks.isEmpty else {
             throw RecorderError.writerFailed
         }
+        var cameraFile: String?
+        if options?.camera == true {
+            let url = directory.appendingPathComponent("camera.mov")
+            if let tracks = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video), !tracks.isEmpty {
+                cameraFile = relative(url)
+            }
+        }
         let geometry = screen.geometry
         let deviceTake = if case .device = options?.target { true } else { false }
         let duration = max(clock.now(), deviceTake ? 0 : screen.recordedDuration, track.duration, 0.2)
@@ -177,7 +203,7 @@ final class CaptureCoordinator {
             pixelWidth: deviceTake ? device.pixelWidth : geometry.pixelWidth,
             pixelHeight: deviceTake ? device.pixelHeight : geometry.pixelHeight,
             screenFile: relative(directory.appendingPathComponent("screen.mov")),
-            cameraFile: options?.camera == true ? relative(directory.appendingPathComponent("camera.mov")) : nil,
+            cameraFile: cameraFile,
             microphoneFile: options?.microphone == true ? relative(directory.appendingPathComponent("microphone.m4a")) : nil,
             systemAudioFile: systemAudioPath(directory: directory),
             cursor: track,

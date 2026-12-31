@@ -9,8 +9,9 @@ final class RecordingHUD {
 
     func show(model: AppModel) {
         hide()
+        let view = RecordingHUDView(model: model)
         let panel = NSPanel(
-            contentRect: NSRect(origin: .zero, size: RecordingHUDView.size),
+            contentRect: NSRect(origin: .zero, size: view.size),
             styleMask: [.borderless, .nonactivatingPanel],
             backing: .buffered,
             defer: false
@@ -22,7 +23,7 @@ final class RecordingHUD {
         panel.isMovable = true
         panel.isMovableByWindowBackground = true
         panel.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
-        panel.contentView = NSHostingView(rootView: RecordingHUDView(model: model))
+        panel.contentView = NSHostingView(rootView: view)
         if let lastOrigin, NSScreen.screens.contains(where: {
             $0.visibleFrame.contains(CGRect(origin: lastOrigin, size: panel.frame.size))
         }) {
@@ -66,7 +67,7 @@ private struct MoveGrip: NSViewRepresentable {
 }
 
 struct RecordingHUDView: View {
-    static let size = CGSize(width: 404, height: 52)
+    var size: CGSize { CGSize(width: model.canShowCameraPreview ? 440 : 404, height: 52) }
     @Bindable var model: AppModel
     @State private var hovered: String?
     @State private var confirm: String?
@@ -84,6 +85,12 @@ struct RecordingHUDView: View {
             control("flag", "Flag this moment") { model.flagMoment() }
             control("arrow.counterclockwise", "Restart recording") { confirm = "Restart" }
             control("trash", "Discard take") { confirm = "Discard" }
+            if model.canShowCameraPreview {
+                control(model.cameraPreviewVisible ? "pip.exit" : "pip.enter",
+                        model.cameraPreviewVisible ? "Hide camera preview · Camera keeps recording" : "Show camera preview") {
+                    model.setCameraPreviewVisible(!model.cameraPreviewVisible)
+                }
+            }
             control("eye.slash", "Hide controls · Restore from the Pelora menu bar icon") { model.setRecordingBarVisible(false) }
             Spacer(minLength: 0)
             Button { Task { await model.finishRecording() } } label: {
@@ -99,7 +106,7 @@ struct RecordingHUDView: View {
         .foregroundStyle(.white)
         .disabled(model.isStopping)
         .padding(.horizontal, 9)
-        .frame(width: Self.size.width, height: Self.size.height)
+        .frame(width: size.width, height: size.height)
         .background(Color(white: 0.115), in: RoundedRectangle(cornerRadius: 16))
         .overlay(RoundedRectangle(cornerRadius: 16).strokeBorder(.white.opacity(0.14)))
         .alert("\(confirm ?? "") this take?", isPresented: Binding(

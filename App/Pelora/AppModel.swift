@@ -30,6 +30,26 @@ final class AppModel {
     var statusMessage = "Ready to record a take."
     var isRecording = false
     var showRecordingControls = true
+    var showCameraPreview = true
+    private(set) var cameraPreviewVisible = false
+    var canShowCameraPreview: Bool {
+        isRecording && !isStopping && lastRecordingOptions?.camera == true && capture.canShowOverlays
+    }
+
+    func setCameraPreviewVisible(_ visible: Bool) {
+        if visible && canShowCameraPreview {
+            cameraPreviewVisible = LiveCameraPanel.shared.show(model: self)
+        } else {
+            LiveCameraPanel.shared.hide()
+            cameraPreviewVisible = false
+        }
+    }
+
+    private func endCameraPreview() {
+        LiveCameraPanel.shared.finish()
+        cameraPreviewVisible = false
+    }
+
     private(set) var recordingBarVisible = false
     var canShowRecordingBar: Bool { isRecording && capture.canShowOverlays }
 
@@ -257,10 +277,9 @@ final class AppModel {
             }
         }
         if options.camera {
-            let granted = await PermissionCenter.requestCamera()
-            if !granted {
-                options.camera = false
-                statusMessage = "Camera permission was not granted. The take continues without the camera."
+            guard await PermissionCenter.requestCamera() else {
+                lastError = "Allow Camera in System Settings or turn off Camera to record the screen alone."
+                return
             }
         }
         if lowDiskSpace() {
@@ -276,6 +295,7 @@ final class AppModel {
             elapsed = 0
             isRecording = true
             setRecordingBarVisible(showRecordingControls)
+            setCameraPreviewVisible(options.camera && showCameraPreview)
             if showNotes && capture.canShowOverlays { SpeakerNotesPanel.shared.show(model: self) }
             isPaused = false
             showRecorder = false
@@ -287,6 +307,7 @@ final class AppModel {
                 }
             }
         } catch {
+            endCameraPreview()
             returnToWindow()
             setRecordingBarVisible(false)
             if ScreenAccess.failure(error) == .denied {
@@ -324,6 +345,7 @@ final class AppModel {
         }
         recordTimer?.invalidate()
         recordTimer = nil
+        endCameraPreview()
         do {
             let index = document.takes.count + 1
             let finished = try await capture.stop(name: "Take \(index)")
@@ -343,6 +365,9 @@ final class AppModel {
             statusMessage = capture.recordsSystemPointer
                 ? "Recorded the Mac pointer in the video. Allow Accessibility for editable cursor effects."
                 : "Take \(index) added to the timeline."
+            if lastRecordingOptions?.camera == true, finished.take.cameraFile == nil {
+                lastError = "The screen was recorded, but the camera didn’t send any video. Check your camera connection."
+            }
             try save()
             refreshWaveform()
         } catch {
@@ -363,6 +388,7 @@ final class AppModel {
         }
         recordTimer?.invalidate()
         recordTimer = nil
+        endCameraPreview()
         _ = try? await capture.stop(name: "Discarded")
         isRecording = false
         isPaused = false

@@ -132,6 +132,7 @@ struct PeloraHarness {
         var extras = try await extraChecks(document: reloaded, project: project, root: root)
         extras.append(contentsOf: try await backgroundChecks(document: reloaded, project: project, root: root))
         extras.append(contentsOf: await previewChecks(document: reloaded, project: project))
+        extras.append(contentsOf: await cameraPreviewChecks())
         extras.append(contentsOf: await motionPlaybackChecks(document: reloaded, project: project))
         results.append(contentsOf: extras)
         failed += extras.filter { ($0["ok"] as? Bool) != true }.count
@@ -478,6 +479,7 @@ struct PeloraHarness {
         let cameraURL = project.appendingPathComponent("takes/one/camera.mov")
         try runFFmpeg([
             "-y", "-loop", "1", "-i", cameraPoster.path,
+            "-vf", "negate=enable='gte(t,1)'",
             "-t", "2", "-r", "30", "-c:v", "libx264", "-pix_fmt", "yuv420p",
             cameraURL.path
         ])
@@ -590,10 +592,10 @@ struct PeloraHarness {
         let overlayURL = root.appendingPathComponent("export-camera-overlay.mp4")
         try await ExportService.export(document: overlay, projectDirectory: project, to: overlayURL) { _ in }
         var overlayCheck = try await inspect(url: overlayURL, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
-        let overlayFrames = try sampleFrames(asset: AVURLAsset(url: overlayURL), times: [0.8])
-        if let frame = overlayFrames.first, magentaCorner(frame) < 40 {
+        let overlayFrames = try sampleFrames(asset: AVURLAsset(url: overlayURL), times: [0.8, 1.5])
+        if overlayFrames.count != 2 || magentaCorner(overlayFrames[0]) < 40 || magentaCorner(overlayFrames[1]) >= 40 {
             overlayCheck["ok"] = false
-            overlayCheck["reasons"] = ["camera overlay was missing from the corner"]
+            overlayCheck["reasons"] = ["camera overlay was missing or did not advance with the screen"]
         }
         overlayCheck["feature"] = "camera overlay"
         results.append(overlayCheck)
@@ -744,6 +746,33 @@ struct PeloraHarness {
     }
 
     private static func simulateSlowFrame() { Thread.sleep(forTimeInterval: 0.16) }
+
+    @MainActor
+    static func cameraPreviewChecks() -> [[String: Any]] {
+        // No device inputs, authorization requests or running sessions.
+        let camera = WebcamRecorder()
+        let layer = camera.makePreview(mirrored: true)
+        let empty = layer.session?.inputs.isEmpty == true && layer.session?.isRunning == false
+        layer.session = nil
+        let screen = CGRect(x: -1440, y: 24, width: 1440, height: 876)
+        let initial = LiveCameraPanel.frame(in: screen, previous: nil)
+        let moved = LiveCameraPanel.frame(in: screen, previous: CGPoint(x: -850, y: 200))
+        let restored = LiveCameraPanel.frame(in: screen, previous: CGPoint(x: 3000, y: -300))
+        let editor = AppModel(persistsPreferences: false)
+        let inactive = !editor.canShowCameraPreview && editor.capture.makeCameraPreview(mirrored: true) == nil
+        let chart = makePoster(width: 320, height: 180)
+        let crop = chart.map { FrameComposer.cameraImageRect($0, filling: initial) } ?? .zero
+        return [
+            ["feature": "Live preview layer detaches without starting a camera",
+             "ok": empty && layer.session == nil && layer.videoGravity == .resizeAspectFill && inactive],
+            ["feature": "Camera starts in the corner and stays on screen after a display change",
+             "ok": initial.maxX == screen.maxX - 24 && initial.minY == screen.minY + 24 &&
+                 moved.origin == CGPoint(x: -850, y: 200) && screen.contains(restored)],
+            ["feature": "Camera crop preserves the source aspect ratio and stays centered",
+             "ok": abs(crop.midX - initial.midX) < 0.001 && abs(crop.midY - initial.midY) < 0.001 &&
+                 abs(crop.height - initial.height) < 0.001 && abs(crop.width / crop.height - 16.0 / 9) < 0.001]
+        ]
+    }
 
     @MainActor
     static func motionPlaybackChecks(document: ProjectDocument, project: URL) async -> [[String: Any]] {

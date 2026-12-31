@@ -87,6 +87,8 @@ struct RecordSheet: View {
                             .disabled(mode == .device)
                         Divider()
                         input("Camera", "video", $camera)
+                            .kitTooltip("Record yourself on a separate video track alongside your screen.")
+                        if camera { cameraSetup }
                     }
                     .padding(.horizontal, 14).background(PeloraTheme.card, in: RoundedRectangle(cornerRadius: 12))
                     permissions
@@ -136,6 +138,10 @@ struct RecordSheet: View {
         .foregroundStyle(PeloraTheme.ink)
         .tint(PeloraTheme.lagoon)
         .background(PeloraTheme.paper)
+        .onChange(of: camera) { _, on in
+            guard on, video == .notDetermined else { return }
+            requestCamera()
+        }
         .task { await refresh() }
         .task(id: accessAttempt) {
             guard requested || accessAttempt > 0 else { return }
@@ -333,19 +339,59 @@ struct RecordSheet: View {
                     }
                 }
             }
-            if camera {
-                access("Camera", video == .authorized, video == .notDetermined ? "Allow" : "Open Settings") {
-                    if video == .notDetermined {
-                        Task {
-                            _ = await PermissionCenter.requestCamera()
-                            await refresh()
-                        }
-                    } else {
-                        settings("Camera")
+        }
+    }
+
+    @ViewBuilder private var cameraSetup: some View {
+        if video != .authorized {
+            access("Camera access", false, video == .notDetermined ? "Allow" : "Open Settings") {
+                if video == .notDetermined {
+                    requestCamera()
+                } else {
+                    settings("Camera")
+                }
+            }.padding(.bottom, 10)
+        } else if cameras.isEmpty {
+            HStack {
+                Text("Connect a camera to record yourself.").font(PeloraTheme.label)
+                Spacer()
+                Button("Check again") { refreshCameras() }.buttonStyle(.link)
+            }.padding(.bottom, 10)
+        } else if usePicker && mode == .display {
+            Text("Your camera will record. Choose Window or allow screen recording in Settings to see a live preview.")
+                .font(PeloraTheme.label).foregroundStyle(PeloraTheme.mute)
+                .fixedSize(horizontal: false, vertical: true).padding(.bottom, 12)
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                Toggle(isOn: $model.showCameraPreview) {
+                    HStack {
+                        Text("Show live preview").font(PeloraTheme.section)
+                        Spacer()
                     }
                 }
+                .toggleStyle(.switch)
+                .frame(height: 24)
+                Text(model.showCameraPreview
+                     ? "Drag the preview while you record. Edit its position in Camera afterward."
+                     : "Your camera still records. Show the preview from Pelora in the menu bar.")
+                    .font(PeloraTheme.label).foregroundStyle(PeloraTheme.mute)
+                    .fixedSize(horizontal: false, vertical: true)
             }
+            .padding(.leading, 30).padding(.bottom, 12)
         }
+    }
+
+    private func requestCamera() {
+        Task {
+            _ = await PermissionCenter.requestCamera()
+            video = AVCaptureDevice.authorizationStatus(for: .video)
+            refreshCameras()
+        }
+    }
+
+    private func refreshCameras() {
+        cameras = WebcamRecorder.cameras()
+        if !cameras.contains(where: { $0.uniqueID == cameraID }) { cameraID = cameras.first?.uniqueID ?? "" }
     }
 
     @ViewBuilder private var optionsView: some View {
@@ -418,12 +464,11 @@ struct RecordSheet: View {
         video = AVCaptureDevice.authorizationStatus(for: .video)
         devices = DeviceRecorder.connectedDevices()
         microphones = MicrophoneRecorder.devices()
-        cameras = WebcamRecorder.cameras()
+        refreshCameras()
         if !devices.contains(where: { $0.uniqueID == deviceID }) { deviceID = devices.first?.uniqueID ?? "" }
         if !microphones.contains(where: { $0.uniqueID == microphoneID }) {
             microphoneID = microphones.first?.uniqueID ?? ""
         }
-        if !cameras.contains(where: { $0.uniqueID == cameraID }) { cameraID = cameras.first?.uniqueID ?? "" }
         await model.refreshSources(force: force || requested)
         guard !Task.isCancelled, !loading else { return }
         if !model.displays.contains(where: { $0.displayID == displayID }) {
@@ -434,7 +479,7 @@ struct RecordSheet: View {
     }
 
     private var canStart: Bool {
-        if microphone && mic != .authorized || camera && video != .authorized { return false }
+        if microphone && mic != .authorized || camera && (video != .authorized || cameras.isEmpty) { return false }
         if usePicker { return true }
         switch mode {
         case .display:

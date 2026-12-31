@@ -16,7 +16,7 @@ Projects are saved as `.pelora` packages under `~/Movies/Pelora`.
 ## Recording controls and editing
 
 - Drag the six dots on the left of the floating bar to move it. The eye icon hides it for the current take. Click Pelora’s menu bar icon and choose **Show recording controls** to restore it. To start without the bar, turn off **Recording options → Show floating controls**.
-- The bar, notes and launcher are excluded from new screen and area captures. Window capture records only the selected window. If macOS cannot confirm that the recorder can be excluded, the floating controls stay hidden. Use the menu bar or **⌃⌥⌘R** to finish.
+- The bar, live camera preview, notes and launcher are excluded from new screen and area captures. Window capture records only the selected window. If macOS cannot confirm that the recorder can be excluded, the floating controls stay hidden. Use the menu bar or **⌃⌥⌘R** to finish.
 - After recording, **Canvas** opens on the right. Choose Motion, Gallery, Solid, Gradient or Image under **Background**. Use the 12% margin preset to try the new framing on existing films. Save the film to keep edits.
 - Select a numbered clip on the left to jump to its start. **Up** moves it earlier in the film and **Down** moves it later. These controls appear when the film has more than one clip. Hover over a button for help. **Record screen** and **Import video** append to the current film.
 - Use the [icons above Seek](docs/spacing/compact-v9.png) or press **Space** to play and pause. Hover over an icon to see its name. The scissors split a clip at the playhead (**⌘B**). The red trash can removes the selected clip and keeps the source recording.
@@ -24,6 +24,17 @@ Projects are saved as `.pelora` packages under `~/Movies/Pelora`.
 - Click the magnifying glass with a plus sign (**Add zoom**) to start a fixed zoom at the playhead and preview its midpoint. To edit an existing zoom, click its block in the Zooms lane or select it from the Zoom list. Manual edits are kept when you rebuild automatic zooms.
 - Choose **MP4** or **MOV** and **60 fps** for smooth motion. The editor targets 60 Hz and uses a smaller preview during playback. Export uses the resolution selected in the export sheet.
 - The right sidebar also groups clip edits and annotations under **Clip**, cursor styling under **Pointer**, and webcam placement under **Camera**. **Audio**, **Captions** and **Privacy** each have their own tab. Keyboard shortcut overlays are under **Captions**.
+
+### Record yourself with the screen
+
+1. In **Record Screen**, turn on **Camera** and allow access if macOS asks. **Show live preview** starts on. Turn on **Microphone** separately for narration. Choose the camera and resolution under **Recording options**.
+2. Start the take. Drag the circular preview to keep your work visible. Hover and click **Hide**, or use the picture-in-picture icon beside the trash can on the floating bar. Pelora keeps recording your camera when the preview is hidden. Use the same icon or **Show camera preview** in Pelora’s menu bar menu to bring it back.
+3. Finish the take. In the editor, open **Camera** to set the corner, shape, size and mirroring. Choose **Corner**, **Split** or **Camera only** under **Layout**. Moving the live preview leaves the film layout unchanged.
+
+Pelora keeps the camera on its own track. It only shows the live preview where it can exclude the panel from the screen video. For a one-time full-display selection in the macOS picker, the camera still records with the preview hidden. Choose **Window** or grant Pelora screen recording access in System Settings to see yourself while recording.
+
+[Camera setup](docs/spacing/camera-v10.png) · [Live controls with a synthetic camera feed](docs/spacing/recording-v10.png)
+
 
 ### Zoom movement
 

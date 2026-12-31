@@ -3,6 +3,7 @@ import Foundation
 
 final class WebcamRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, @unchecked Sendable {
     private let session = AVCaptureSession()
+    private let sessionQueue = DispatchQueue(label: "pelora.camera.session", qos: .userInitiated)
     private let queue = DispatchQueue(label: "pelora.camera")
     private var writer: MovieWriter?
     private var clock: RecordingClock?
@@ -10,35 +11,65 @@ final class WebcamRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
 
     static func cameras() -> [AVCaptureDevice] {
         AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.builtInWideAngleCamera, .external],
+            deviceTypes: [.builtInWideAngleCamera, .external, .continuityCamera],
             mediaType: .video,
             position: .unspecified
         ).devices
     }
 
-    func start(to url: URL, clock: RecordingClock, height: Int = 720, deviceID: String? = nil) throws {
+    @MainActor
+    func makePreview(mirrored: Bool) -> AVCaptureVideoPreviewLayer {
+        let layer = AVCaptureVideoPreviewLayer(session: session)
+        layer.videoGravity = .resizeAspectFill
+        if let connection = layer.connection, connection.isVideoMirroringSupported {
+            connection.automaticallyAdjustsVideoMirroring = false
+            connection.isVideoMirrored = mirrored
+        }
+        return layer
+    }
+
+    func start(to url: URL, clock: RecordingClock, height: Int = 720, deviceID: String? = nil) async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            sessionQueue.async {
+                do {
+                    try self.configure(to: url, clock: clock, height: height, deviceID: deviceID)
+                    self.session.startRunning()
+                    guard self.session.isRunning else { throw RecorderError.cameraUnavailable }
+                    continuation.resume()
+                } catch {
+                    continuation.resume(throwing: error)
+                }
+            }
+        }
+    }
+
+    private func configure(to url: URL, clock: RecordingClock, height: Int, deviceID: String?) throws {
         self.clock = clock
         outputURL = url
         session.beginConfiguration()
-        switch height {
-        case 2160: session.sessionPreset = .hd4K3840x2160
-        case 1080: session.sessionPreset = .hd1920x1080
-        default: session.sessionPreset = .hd1280x720
-        }
+        defer { session.commitConfiguration() }
         session.inputs.forEach { session.removeInput($0) }
         session.outputs.forEach { session.removeOutput($0) }
 
-        let chosen = deviceID.flatMap { id in Self.cameras().first { $0.uniqueID == id } }
-        guard let device = chosen ?? AVCaptureDevice.default(for: .video) else {
-            session.commitConfiguration()
+        // Do not silently switch cameras if the selected device disconnects.
+        let selected: AVCaptureDevice?
+        if let deviceID {
+            selected = Self.cameras().first { $0.uniqueID == deviceID }
+        } else {
+            selected = AVCaptureDevice.default(for: .video)
+        }
+        guard let device = selected else {
             throw RecorderError.cameraUnavailable
         }
         let input = try AVCaptureDeviceInput(device: device)
         guard session.canAddInput(input) else {
-            session.commitConfiguration()
             throw RecorderError.cameraUnavailable
         }
         session.addInput(input)
+        let preset: AVCaptureSession.Preset = height == 2160 ? .hd4K3840x2160 :
+            (height == 1080 ? .hd1920x1080 : .hd1280x720)
+        guard session.canSetSessionPreset(preset) else { throw RecorderError.cameraResolution }
+        session.sessionPreset = preset
 
         let output = AVCaptureVideoDataOutput()
         output.alwaysDiscardsLateVideoFrames = true
@@ -51,20 +82,30 @@ final class WebcamRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         ]
         output.setSampleBufferDelegate(self, queue: queue)
         guard session.canAddOutput(output) else {
-            session.commitConfiguration()
             throw RecorderError.cameraUnavailable
         }
         session.addOutput(output)
-        session.commitConfiguration()
+        // Mirroring belongs to the preview and editor, never the source file.
+        if let connection = output.connection(with: .video), connection.isVideoMirroringSupported {
+            connection.automaticallyAdjustsVideoMirroring = false
+            connection.isVideoMirrored = false
+        }
 
         writer = try MovieWriter(url: url, width: width, height: resolvedHeight, fps: 30, includeAudio: false)
-        session.startRunning()
     }
 
     func stop() async {
-        session.stopRunning()
-        await writer?.finish(at: clock?.now() ?? 0)
+        let end = clock?.now() ?? 0
+        await withCheckedContinuation { continuation in
+            sessionQueue.async {
+                self.session.stopRunning()
+                // Drain callbacks before releasing the writer and its clock.
+                self.queue.async { continuation.resume() }
+            }
+        }
+        await writer?.finish(at: end)
         writer = nil
+        clock = nil
     }
 
     func captureOutput(
@@ -79,6 +120,7 @@ final class WebcamRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
 
 enum RecorderError: LocalizedError {
     case cameraUnavailable
+    case cameraResolution
     case microphoneUnavailable
     case noDisplay
     case writerFailed
@@ -86,7 +128,8 @@ enum RecorderError: LocalizedError {
 
     var errorDescription: String? {
         switch self {
-        case .cameraUnavailable: return "No camera is available."
+        case .cameraUnavailable: return "Couldn’t start the camera. Check the connection and Camera permission."
+        case .cameraResolution: return "This camera doesn’t support that size. Choose a lower resolution in Recording options."
         case .microphoneUnavailable: return "No microphone is available."
         case .noDisplay: return "Pelora could not find a display to record."
         case .writerFailed: return "The recording could not be written."

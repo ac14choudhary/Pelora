@@ -266,9 +266,10 @@ enum FrameComposer {
                 context.scaleBy(x: -1, y: 1)
                 context.translateBy(x: -content.midX, y: -content.midY)
             }
-            context.draw(preparedCamera, in: content)
+            context.draw(preparedCamera, in: cameraImageRect(preparedCamera, filling: content))
             context.restoreGState()
             drawCameraFaces(
+                image: preparedCamera,
                 document: document,
                 take: take,
                 sourceTime: moment.sourceTime,
@@ -292,9 +293,10 @@ enum FrameComposer {
             context.saveGState()
             context.addPath(CGPath(roundedRect: cameraRect, cornerWidth: radius, cornerHeight: radius, transform: nil))
             context.clip()
-            context.draw(preparedCamera, in: cameraRect)
+            context.draw(preparedCamera, in: cameraImageRect(preparedCamera, filling: cameraRect))
             context.restoreGState()
             drawCameraFaces(
+                image: preparedCamera,
                 document: document,
                 take: take,
                 sourceTime: moment.sourceTime,
@@ -307,6 +309,7 @@ enum FrameComposer {
             drawCamera(preparedCamera, layout: webcam, zoomed: pose.scale > 1.05, canvas: canvas, context: context)
             if let cameraRect = cameraOverlayRect(layout: webcam, zoomed: pose.scale > 1.05, canvas: canvas) {
                 drawCameraFaces(
+                    image: preparedCamera,
                     document: document,
                     take: take,
                     sourceTime: moment.sourceTime,
@@ -633,7 +636,16 @@ enum FrameComposer {
         return CGRect(origin: origin, size: CGSize(width: side, height: side))
     }
 
+    // Match the live preview's centered aspect fill. Keep the same image
+    // rectangle for face masks so cropping a wide feed never shifts redaction.
+    static func cameraImageRect(_ image: CGImage, filling frame: CGRect) -> CGRect {
+        let scale = max(frame.width / CGFloat(image.width), frame.height / CGFloat(image.height))
+        let width = CGFloat(image.width) * scale, height = CGFloat(image.height) * scale
+        return CGRect(x: frame.midX - width / 2, y: frame.midY - height / 2, width: width, height: height)
+    }
+
     private static func drawCameraFaces(
+        image: CGImage,
         document: ProjectDocument,
         take: Take,
         sourceTime: Double,
@@ -644,17 +656,19 @@ enum FrameComposer {
     ) {
         let finish = document.resolvedFinish
         guard finish.faceBlurTakes.contains(take.id) else { return }
+        let picture = cameraImageRect(image, filling: cameraRect)
         for mask in document.masks where mask.takeID == take.id && mask.label == "face-camera" && mask.contains(sourceTime: sourceTime) {
             var face = mask.rect
             if mirrored {
                 face.x = 1 - face.x - face.width
             }
             let rect = CGRect(
-                x: cameraRect.minX + face.x * cameraRect.width,
-                y: cameraRect.maxY - (face.y + face.height) * cameraRect.height,
-                width: face.width * cameraRect.width,
-                height: face.height * cameraRect.height
-            )
+                x: picture.minX + face.x * picture.width,
+                y: picture.maxY - (face.y + face.height) * picture.height,
+                width: face.width * picture.width,
+                height: face.height * picture.height
+            ).intersection(cameraRect)
+            guard !rect.isEmpty else { continue }
             blurRegion(rect, canvas: canvas, context: context)
         }
     }
@@ -683,7 +697,7 @@ enum FrameComposer {
             context.scaleBy(x: -1, y: 1)
             context.translateBy(x: -rect.midX, y: -rect.midY)
         }
-        context.draw(image, in: rect)
+        context.draw(image, in: cameraImageRect(image, filling: rect))
         context.restoreGState()
     }
 

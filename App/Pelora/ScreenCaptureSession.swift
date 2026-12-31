@@ -94,7 +94,7 @@ final class ScreenCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
             let hiddenBundles: Set<String> = excludeNotifications
                 ? ["com.apple.notificationcenterui", "com.apple.UserNotificationCenter", "com.apple.controlcenter"]
                 : []
-            // The controls and speaker notes are created after the stream starts.
+            // The controls, camera preview and speaker notes are created after the stream starts.
             // Exclude the process so the filter covers future windows as well.
             let pid = ProcessInfo.processInfo.processIdentifier
             var excludedApps = content.applications.filter {

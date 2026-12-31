@@ -146,3 +146,15 @@ A synthetic 3840 × 2160, 60 fps clip played in a 1260 × 760 offscreen editor o
 A dash marks an unmeasured baseline. The editor can reuse the most recent background when an effect misses its deadline. For Night with blur, 200 distinct background times supplied 210 preview frames. The media harness checks for motion along the left edge, repeatable backward seeks, zero speed and crop alignment when paused.
 
 A separate test changed backgrounds every 0.45 seconds while the clip played. Across three runs the editor delivered 59.9 fps on average. The longest interval between video updates was 34 ms during these rapid changes. An incoming effect may take an extra frame to appear while the previous background remains visible.
+
+## v10 · Live camera during a take
+
+Ayush wants to record himself alongside the screen and see himself while recording. He chose a live camera over importing a second file and requested synthetic testing only. The active camera view uses a separate floating window. Moving it changes where the presenter sees it, and the Camera inspector sets the film’s layout. The default diameter and placement still need his review.
+
+[Previous control bar](hud-v4.png) · [Preview on, 556 × 600](camera-v10.png) · [Preview off, 556 × 510](hidden-v10.png) · [Recording](recording-v10.png) · [Paused](paused-v10.png)
+
+The setup window has 24 pt sides, a 508 pt input card and 14 pt inner insets, giving 480 pt of usable width. The leading 20 pt icon and 10 pt gap place each input label 68 pt from the window edge. The preview setting shares that label inset so its relationship to Camera stays clear. Its 24 pt switch row sits directly below the 42 pt Camera row. The 12 pt label and explanation use approximately 15 pt line boxes with a 4 pt gap above the explanation and 12 pt below. The footer stays accessible when the shorter window scrolls.
+
+The two 556 × 300 reference sheets show the native views at 2× with a synthetic color chart. The 24 pt gap arranges them for measurement. During recording, the 176 pt circle starts 24 pt from the lower right of the selected display’s usable area and can move independently of the bar. The 2 pt ring sits inside the circle. The paused badge is 30 pt high with a 16 pt bottom inset. The 52 pt high bar grows from 404 to 440 pt to fit one 32 × 34 pt preview button and a 4 pt gap. The timer uses 14 pt monospaced type.
+
+The test window used simulated authorization and an empty camera session. It checked the panel hit area, pointer exclusion, hide and restore, position retention, paused visibility and teardown. A changing synthetic camera track tested export. The physical camera stayed off.

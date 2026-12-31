@@ -119,7 +119,9 @@ final class CursorEventRecorder: @unchecked Sendable {
 
     // Both the event tap and the heartbeat are installed on the main run loop.
     private func overControls(_ point: CGPoint) -> Bool {
-        MainActor.assumeIsolated { RecordingHUD.shared.contains(eventPoint: point) }
+        MainActor.assumeIsolated {
+            RecordingHUD.shared.contains(eventPoint: point) || LiveCameraPanel.shared.contains(eventPoint: point)
+        }
     }
 
     private func handle(type: CGEventType, event: CGEvent) {

@@ -112,6 +112,11 @@ struct PeloraApp: App {
                     model.setRecordingBarVisible(!model.recordingBarVisible)
                 }
                 .disabled(!model.canShowRecordingBar)
+                if model.canShowCameraPreview {
+                    Button(model.cameraPreviewVisible ? "Hide camera preview" : "Show camera preview") {
+                        model.setCameraPreviewVisible(!model.cameraPreviewVisible)
+                    }
+                }
             }
             Divider()
             Button("Open Film…") { model.openProject() }
