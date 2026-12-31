@@ -194,6 +194,14 @@ final class CaptureCoordinator {
                 cameraFile = relative(url)
             }
         }
+        var microphoneFile: String?
+        if options?.microphone == true {
+            let url = directory.appendingPathComponent("microphone.m4a")
+            if let audio = try? await AVURLAsset(url: url).loadTracks(withMediaType: .audio).first,
+               let range = try? await audio.load(.timeRange), range.duration.seconds > 0 {
+                microphoneFile = relative(url)
+            }
+        }
         let geometry = screen.geometry
         let deviceTake = if case .device = options?.target { true } else { false }
         let duration = max(clock.now(), deviceTake ? 0 : screen.recordedDuration, track.duration, 0.2)
@@ -204,7 +212,7 @@ final class CaptureCoordinator {
             pixelHeight: deviceTake ? device.pixelHeight : geometry.pixelHeight,
             screenFile: relative(directory.appendingPathComponent("screen.mov")),
             cameraFile: cameraFile,
-            microphoneFile: options?.microphone == true ? relative(directory.appendingPathComponent("microphone.m4a")) : nil,
+            microphoneFile: microphoneFile,
             systemAudioFile: systemAudioPath(directory: directory),
             cursor: track,
             systemPointerInVideo: recordsSystemPointer

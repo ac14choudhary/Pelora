@@ -158,3 +158,13 @@ The setup window has 24 pt sides, a 508 pt input card and 14 pt inner insets, gi
 The two 556 × 300 reference sheets show the native views at 2× with a synthetic color chart. The 24 pt gap arranges them for measurement. During recording, the 176 pt circle starts 24 pt from the lower right of the selected display’s usable area and can move independently of the bar. The 2 pt ring sits inside the circle. The paused badge is 30 pt high with a 16 pt bottom inset. The 52 pt high bar grows from 404 to 440 pt to fit one 32 × 34 pt preview button and a 4 pt gap. The timer uses 14 pt monospaced type.
 
 The test window used simulated authorization and an empty camera session. It checked the panel hit area, pointer exclusion, hide and restore, position retention, paused visibility and teardown. A changing synthetic camera track tested export. The physical camera stayed off.
+
+## v11 · Voice and camera after recording
+
+Ayush reported that his face was missing and his voice was inaudible when the editor opened after recording. The input labels now distinguish narration from Mac sound. If Camera is on and Microphone is off, a prompt offers to enable the mic or continue without voice. A new camera take starts visible. Hiding the live preview only changes the floating monitor. The latest controls still need Ayush’s review with his own devices.
+
+[Previous setup](camera-v10.png) · [Voice setup](voice-v11.png) · [Mic level](meter-v11.png) · [Recorded track](sound-v11.png) · [Missing track](missing-v11.png)
+
+The 556 × 600 pt setup keeps 24 pt side insets around the 508 pt input card. Its 14 pt inner padding leaves 480 pt. Each input row is 42 pt high. A 20 pt icon and 10 pt gap put the 13 pt labels 68 pt from the window edge, with a 12 pt status by each switch. Microphone access appears directly under its switch when required.
+
+The microphone meter occupies 32 × 34 pt beside the timer with a 4 pt gap. The bar stays 52 pt high and grows from 440 to 476 pt when the camera and mic are both present. The chart and the four level bars use simulated inputs. The Audio inspector uses 12 pt card insets and a 12 pt status label. The message uses one 15 pt line at 316 pt and three lines at 288 pt when no microphone track is present. The remaining controls shift down by 30 pt without obscuring the volume slider.

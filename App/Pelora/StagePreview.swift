@@ -120,7 +120,7 @@ actor PreviewRenderer {
         }
         let screenURL = request.directory.appendingPathComponent(take.screenFile)
         await sampler.prepare(screenURL)
-        if let camera = take.cameraFile {
+        if doc.showsCamera(for: take, atOutputTime: request.time), let camera = take.cameraFile {
             await sampler.prepare(request.directory.appendingPathComponent(camera))
         }
         return autoreleasepool {

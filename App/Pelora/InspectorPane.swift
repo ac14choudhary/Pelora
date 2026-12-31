@@ -337,7 +337,8 @@ struct InspectorPane: View {
 
     @ViewBuilder private var cameraControls: some View {
         PeloraSection(title: "Camera") {
-            PeloraToggle(title: "Show camera", isOn: $model.document.style.webcam.visible)
+            PeloraToggle(title: "Show camera", isOn: $model.selectedCameraVisible)
+                .kitTooltip("Show this take’s camera in the editor and exported video.")
             PeloraMenu(
                 title: "Corner",
                 selection: $model.document.style.webcam.corner,
@@ -585,9 +586,17 @@ struct InspectorPane: View {
     @ViewBuilder private var audioPanel: some View {
         PeloraSection(title: "Sound") {
             if let clip = model.selectedClip {
+                if let take = model.document.take(id: clip.takeID) {
+                    let hasMic = take.microphoneFile != nil
+                    Label(hasMic ? "Microphone track recorded" : "No separate microphone track. Turn on Microphone before recording your voice.",
+                          systemImage: hasMic ? "mic.fill" : "mic.slash")
+                        .font(PeloraTheme.label).foregroundStyle(hasMic ? PeloraTheme.lagoon : PeloraTheme.mute)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 slider("Clip volume", value: volumeBinding(clip), range: 0...1)
             }
             PeloraToggle(title: "Clean the voice", isOn: finishBinding(\.cleanVoice))
+                .disabled(!model.document.takes.contains { $0.microphoneFile != nil })
             PeloraToggle(title: "Click sounds", isOn: finishBinding(\.clickSounds))
             Button("Extract raw tracks") { model.extractRawTracks() }
                 .buttonStyle(PeloraButtonStyle())
@@ -710,6 +719,7 @@ struct InspectorPane: View {
             get: { model.document.timeline.clips.first { $0.id == clip.id }?.volume ?? 1 },
             set: { value in
                 if let index = model.document.timeline.clips.firstIndex(where: { $0.id == clip.id }) {
+                    model.stopPlayback()
                     model.document.timeline.clips[index].volume = value
                 }
             }
@@ -810,6 +820,7 @@ struct InspectorPane: View {
         Binding(
             get: { model.finish[keyPath: keyPath] },
             set: { value in
+                if model.inspector == .audio { model.stopPlayback() }
                 var finish = model.finish
                 finish[keyPath: keyPath] = value
                 model.finish = finish

@@ -8,6 +8,8 @@ public struct Take: Equatable, Sendable, Codable, Identifiable {
     public var pixelHeight: Int
     public var screenFile: String
     public var cameraFile: String?
+    /// Older projects inherit the original stage or layout visibility until edited.
+    public var cameraVisible: Bool?
     public var microphoneFile: String?
     public var systemAudioFile: String?
     public var cursor: CursorTrack

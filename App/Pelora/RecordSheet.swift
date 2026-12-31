@@ -12,6 +12,7 @@ struct RecordSheet: View {
     @State private var deviceID = ""
     @State private var devices: [AVCaptureDevice] = []
     @State private var microphone = false
+    @State private var confirmSilentCamera = false
     @State private var systemAudio = true
     @State private var camera = false
     @State private var countdown = 3
@@ -81,9 +82,16 @@ struct RecordSheet: View {
                     }
                     target
                     VStack(spacing: 0) {
-                        input("Microphone", "mic", $microphone)
+                        input("Microphone · Your voice", "mic", $microphone)
+                            .kitTooltip("Record narration separately from the sounds your Mac plays.")
+                        if microphone && mic != .authorized {
+                            access("Microphone access", false, mic == .notDetermined ? "Allow" : "Open Settings") {
+                                if mic == .notDetermined { requestMicrophone() }
+                                else { settings("Microphone") }
+                            }.padding(.bottom, 8)
+                        }
                         Divider()
-                        input("Mac audio", "speaker.wave.2", $systemAudio)
+                        input("Mac audio · Apps and system", "speaker.wave.2", $systemAudio)
                             .disabled(mode == .device)
                         Divider()
                         input("Camera", "video", $camera)
@@ -113,12 +121,12 @@ struct RecordSheet: View {
                     .foregroundStyle(PeloraTheme.mute)
                 Spacer()
                 Button {
-                    if usePicker {
-                        Task { await startWithPicker() }
-                    } else if needsScreen {
+                    if needsScreen && !usePicker {
                         requestScreen()
+                    } else if camera && !microphone {
+                        confirmSilentCamera = true
                     } else {
-                        Task { await start() }
+                        beginRecording()
                     }
                 } label: {
                     Label(primaryTitle, systemImage: needsScreen && !usePicker ? "lock.open" : "record.circle")
@@ -138,6 +146,16 @@ struct RecordSheet: View {
         .foregroundStyle(PeloraTheme.ink)
         .tint(PeloraTheme.lagoon)
         .background(PeloraTheme.paper)
+        .alert("Record your voice too?", isPresented: $confirmSilentCamera) {
+            Button("Turn on microphone") { microphone = true }
+            Button("Record without voice") { beginRecording() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Your camera is on and your microphone is off. Turn on the microphone, then start recording to include your voice.")
+        }
+        .onChange(of: microphone) { _, on in
+            if on && mic == .notDetermined { requestMicrophone() }
+        }
         .onChange(of: camera) { _, on in
             guard on, video == .notDetermined else { return }
             requestCamera()
@@ -327,18 +345,6 @@ struct RecordSheet: View {
                     settings("Accessibility")
                 }
             }
-            if microphone {
-                access("Microphone", mic == .authorized, mic == .notDetermined ? "Allow" : "Open Settings") {
-                    if mic == .notDetermined {
-                        Task {
-                            _ = await PermissionCenter.requestMicrophone()
-                            await refresh()
-                        }
-                    } else {
-                        settings("Microphone")
-                    }
-                }
-            }
         }
     }
 
@@ -378,6 +384,20 @@ struct RecordSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             .padding(.leading, 30).padding(.bottom, 12)
+        }
+    }
+
+    private func requestMicrophone() {
+        Task {
+            _ = await PermissionCenter.requestMicrophone()
+            await refresh()
+        }
+    }
+
+    private func beginRecording() {
+        Task {
+            if usePicker { await startWithPicker() }
+            else { await start() }
         }
     }
 
@@ -467,7 +487,7 @@ struct RecordSheet: View {
         refreshCameras()
         if !devices.contains(where: { $0.uniqueID == deviceID }) { deviceID = devices.first?.uniqueID ?? "" }
         if !microphones.contains(where: { $0.uniqueID == microphoneID }) {
-            microphoneID = microphones.first?.uniqueID ?? ""
+            microphoneID = AVCaptureDevice.default(for: .audio)?.uniqueID ?? ""
         }
         await model.refreshSources(force: force || requested)
         guard !Task.isCancelled, !loading else { return }

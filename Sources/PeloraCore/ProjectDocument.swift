@@ -53,6 +53,14 @@ public struct ProjectDocument: Equatable, Sendable, Codable {
         takes.first { $0.id == id }
     }
 
+    /// Camera capture is an explicit choice for this take. A previous film's
+    /// hidden webcam or the floating monitor's visibility must not override it.
+    public mutating func appendRecording(_ take: Take) {
+        var recorded = take
+        if recorded.cameraFile != nil { recorded.cameraVisible = true }
+        appendTake(recorded)
+    }
+
     /// Adds a finished take, appends it to the film, and plans zooms from its clicks and typing.
     public mutating func appendTake(_ take: Take) {
         takes.append(take)
@@ -72,6 +80,13 @@ public struct ProjectDocument: Equatable, Sendable, Codable {
             return layout.webcam
         }
         return style.webcam
+    }
+
+    public func showsCamera(for take: Take, atOutputTime time: Double) -> Bool {
+        guard take.cameraFile != nil else { return false }
+        if let visible = take.cameraVisible { return visible }
+        // Legacy split and full layouts always showed the camera.
+        return cameraStage(atOutputTime: time) != .overlay || webcamLayout(atOutputTime: time).visible
     }
 
     public func cameraStage(atOutputTime time: Double) -> CameraStage {

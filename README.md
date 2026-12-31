@@ -27,13 +27,19 @@ Projects are saved as `.pelora` packages under `~/Movies/Pelora`.
 
 ### Record yourself with the screen
 
-1. In **Record Screen**, turn on **Camera** and allow access if macOS asks. **Show live preview** starts on. Turn on **Microphone** separately for narration. Choose the camera and resolution under **Recording options**.
-2. Start the take. Drag the circular preview to keep your work visible. Hover and click **Hide**, or use the picture-in-picture icon beside the trash can on the floating bar. Pelora keeps recording your camera when the preview is hidden. Use the same icon or **Show camera preview** in Pelora’s menu bar menu to bring it back.
-3. Finish the take. In the editor, open **Camera** to set the corner, shape, size and mirroring. Choose **Corner**, **Split** or **Camera only** under **Layout**. Moving the live preview leaves the film layout unchanged.
+1. In **Record Screen**, turn on **Camera** and allow access if macOS asks. **Show live preview** starts on. Turn on **Microphone · Your voice** to narrate. Allow microphone access when prompted. **Mac audio** records sound from apps and the system. Choose your microphone, camera and camera resolution under **Recording options**. If Camera is on with Microphone off, Pelora asks whether you want to include your voice. Choosing **Turn on microphone** returns to setup so you can check the input and start the take.
+2. Start the take. Check that the bars beside the microphone light up as you speak when the recording bar is visible. Drag the circular preview to keep your work visible. Hover and click **Hide**, or use the picture-in-picture icon beside the trash can on the floating bar. Pelora keeps recording your camera when the preview is hidden. Use the same icon or **Show camera preview** in Pelora’s menu bar menu to bring it back.
+3. Finish the take. New camera recordings appear automatically in the editor. **Camera → Show camera** changes visibility for this take and all clips cut from it. Open **Camera** to set the corner, shape, size and mirroring. Choose **Corner**, **Split** or **Camera only** under **Layout**. Moving the live preview leaves the film layout unchanged.
 
 Pelora keeps the camera on its own track. It only shows the live preview where it can exclude the panel from the screen video. For a one-time full-display selection in the macOS picker, the camera still records with the preview hidden. Choose **Window** or grant Pelora screen recording access in System Settings to see yourself while recording.
 
-[Camera setup](docs/spacing/camera-v10.png) · [Live controls with a synthetic camera feed](docs/spacing/recording-v10.png)
+### Check narration in the editor
+
+Press **Play** to hear your microphone and Mac audio together. The editor uses the same audio mix as video export. To check a take, select its clip and open **Audio**. **Microphone track recorded** confirms a separate track. Check **Clip volume** if it sounds quiet. Enable **Clean the voice** to filter the microphone track, then press **Play** again.
+
+If there is no separate microphone track, sound recorded inside a video can still play. Voice cleanup cannot recover speech that was never recorded. Enable **Microphone** before the next take.
+
+[Voice setup](docs/spacing/voice-v11.png) · [Recording level](docs/spacing/meter-v11.png) · [Audio inspector](docs/spacing/sound-v11.png) · [Missing microphone track](docs/spacing/missing-v11.png)
 
 
 ### Zoom movement

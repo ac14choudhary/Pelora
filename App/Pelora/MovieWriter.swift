@@ -90,45 +90,7 @@ final class MovieWriter: @unchecked Sendable {
         defer { lock.unlock() }
         guard !sealed, let audioInput else { return }
         startIfNeeded()
-        guard audioInput.isReadyForMoreMediaData else { return }
-        let duration = Self.audioDuration(sample)
-        let stamped = CMTime(seconds: max(seconds, audioTime.seconds), preferredTimescale: 600)
-        var timing = CMSampleTimingInfo(
-            duration: duration,
-            presentationTimeStamp: stamped,
-            decodeTimeStamp: .invalid
-        )
-        var retimed: CMSampleBuffer?
-        CMSampleBufferCreateCopyWithNewTiming(
-            allocator: kCFAllocatorDefault,
-            sampleBuffer: sample,
-            sampleTimingEntryCount: 1,
-            sampleTimingArray: &timing,
-            sampleBufferOut: &retimed
-        )
-        if let retimed {
-            audioInput.append(retimed)
-            if duration.isValid && duration.seconds > 0 {
-                audioTime = CMTimeAdd(stamped, duration)
-            }
-        }
-    }
-
-    private static func audioDuration(_ sample: CMSampleBuffer) -> CMTime {
-        let duration = CMSampleBufferGetDuration(sample)
-        if duration.isValid && duration.seconds > 0 {
-            return duration
-        }
-        let count = CMSampleBufferGetNumSamples(sample)
-        var rate = 48_000.0
-        if let format = CMSampleBufferGetFormatDescription(sample),
-           let description = CMAudioFormatDescriptionGetStreamBasicDescription(format) {
-            let sampleRate = description.pointee.mSampleRate
-            if sampleRate > 0 {
-                rate = sampleRate
-            }
-        }
-        return CMTime(seconds: Double(max(count, 1)) / rate, preferredTimescale: 48_000)
+        AssetWriterSupport.appendPCM(sample, at: seconds, to: audioInput, cursor: &audioTime, standalone: false)
     }
 
     /// Holds the last picture through the end of the take when the screen was still.

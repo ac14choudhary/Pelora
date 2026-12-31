@@ -53,6 +53,7 @@ enum FrameComposer {
         guard let moment = document.timeline.locate(outputTime: outputTime),
               let take = document.take(id: moment.clip.takeID) else { return nil }
 
+        let camera = document.showsCamera(for: take, atOutputTime: outputTime) ? camera : nil
         let colorSpace = CGColorSpaceCreateDeviceRGB()
         guard let context = CGContext(
             data: nil,
@@ -305,7 +306,7 @@ enum FrameComposer {
                 context: context,
                 canvas: canvas
             )
-        } else if webcam.visible, let preparedCamera, stage == .overlay {
+        } else if let preparedCamera, stage == .overlay {
             drawCamera(preparedCamera, layout: webcam, zoomed: pose.scale > 1.05, canvas: canvas, context: context)
             if let cameraRect = cameraOverlayRect(layout: webcam, zoomed: pose.scale > 1.05, canvas: canvas) {
                 drawCameraFaces(

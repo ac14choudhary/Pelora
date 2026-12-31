@@ -67,7 +67,9 @@ private struct MoveGrip: NSViewRepresentable {
 }
 
 struct RecordingHUDView: View {
-    var size: CGSize { CGSize(width: model.canShowCameraPreview ? 440 : 404, height: 52) }
+    var size: CGSize {
+        CGSize(width: 404 + (model.canShowCameraPreview ? 36 : 0) + (model.isRecordingMicrophone ? 36 : 0), height: 52)
+    }
     @Bindable var model: AppModel
     @State private var hovered: String?
     @State private var confirm: String?
@@ -80,6 +82,9 @@ struct RecordingHUDView: View {
             Text(String(format: "%02d:%02d", Int(model.elapsed) / 60, Int(model.elapsed) % 60))
                 .font(.system(size: 14, weight: .medium, design: .monospaced))
                 .frame(minWidth: 55)
+            if model.isRecordingMicrophone {
+                microphoneMeter
+            }
             Rectangle().fill(.white.opacity(0.2)).frame(width: 1, height: 20).padding(.horizontal, 4)
             control(model.isPaused ? "play.fill" : "pause.fill", model.isPaused ? "Resume" : "Pause") { model.togglePause() }
             control("flag", "Flag this moment") { model.flagMoment() }
@@ -120,6 +125,25 @@ struct RecordingHUDView: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: { _ in Text("This deletes the current take.") }
+    }
+
+    private var microphoneMeter: some View {
+        let level = model.isPaused ? 0 : model.micLevel
+        return HStack(spacing: 3) {
+            Image(systemName: "mic.fill").font(.system(size: 12))
+            HStack(alignment: .bottom, spacing: 2) {
+                ForEach(0..<4) { index in
+                    let active = level > [Float(0.006), 0.04, 0.16, 0.5][index]
+                    Capsule().fill(active ? Color.mint : Color.white.opacity(0.32))
+                        .frame(width: 2, height: CGFloat(5 + index * 4))
+                }
+            }
+        }
+        .frame(width: 32, height: 34)
+        .help("Microphone input · Speak and check that the bars light up")
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Microphone level")
+        .accessibilityValue(Text(level > 0.006 ? "Signal detected" : "Quiet"))
     }
 
     private func control(_ symbol: String, _ title: String, action: @escaping () -> Void) -> some View {

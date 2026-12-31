@@ -234,7 +234,7 @@ enum ExportService {
               let take = document.take(id: moment.clip.takeID) else { return nil }
         let screenURL = projectDirectory.appendingPathComponent(take.screenFile)
         let camera: CGImage?
-        if let cameraFile = take.cameraFile {
+        if document.showsCamera(for: take, atOutputTime: time), let cameraFile = take.cameraFile {
             let delay = document.resolvedFinish.cameraDelay
             camera = sampler.image(at: max(0, moment.sourceTime - delay), url: projectDirectory.appendingPathComponent(cameraFile))
         } else {
@@ -295,9 +295,78 @@ enum ExportService {
         let videoDuration = try await videoAsset.load(.duration)
         try compositionVideo?.insertTimeRange(CMTimeRange(start: .zero, duration: videoDuration), of: videoTrack, at: .zero)
 
+        let mix = try await addSoundtrack(to: composition, document: document,
+                                          projectDirectory: projectDirectory, videoDuration: videoDuration)
+
+        try? FileManager.default.removeItem(at: destination)
+        let preset: String
+        if document.export.format == .prores {
+            switch document.export.proresProfile {
+            case .lt: preset = AVAssetExportPresetAppleProRes422LPCM
+            case .standard: preset = AVAssetExportPresetAppleProRes422LPCM
+            case .hq: preset = AVAssetExportPresetAppleProRes422LPCM
+            case .fourFourFour: preset = AVAssetExportPresetAppleProRes4444LPCM
+            }
+        } else {
+            preset = AVAssetExportPresetHighestQuality
+        }
+        guard let session = AVAssetExportSession(asset: composition, presetName: preset) else {
+            throw RecorderError.writerFailed
+        }
+        session.audioTimePitchAlgorithm = .spectral
+        session.audioMix = mix
+        session.outputURL = destination
+        session.outputFileType = fileType
+        let box = ExportSessionBox(session)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            box.session.exportAsynchronously {
+                continuation.resume()
+            }
+        }
+        if box.session.status != .completed {
+            throw box.session.error ?? RecorderError.writerFailed
+        }
+    }
+
+    // AVFoundation finishes building this mix off the main thread. Only the
+    // player owns it after publication and no track is mutated during playback.
+    final class Soundtrack: @unchecked Sendable {
+        let composition: AVComposition
+        let mix: AVAudioMix
+
+        init(composition: AVComposition, mix: AVAudioMix) {
+            self.composition = composition
+            self.mix = mix
+        }
+
+        @MainActor func playerItem() -> AVPlayerItem {
+            let item = AVPlayerItem(asset: composition)
+            item.audioMix = mix
+            item.audioTimePitchAlgorithm = .spectral
+            return item
+        }
+    }
+
+    static func previewSoundtrack(document: ProjectDocument, projectDirectory: URL) async throws -> Soundtrack? {
+        let composition = AVMutableComposition()
+        let duration = CMTime(seconds: document.timeline.outputDuration, preferredTimescale: 60_000)
+        guard let mix = try await addSoundtrack(to: composition, document: document,
+                                                projectDirectory: projectDirectory, videoDuration: duration) else { return nil }
+        // A silent last clip must still play to its end.
+        let end = try await composition.load(.duration)
+        if end < duration {
+            composition.insertEmptyTimeRange(CMTimeRange(start: end, end: duration))
+        }
+        return Soundtrack(composition: composition, mix: mix)
+    }
+
+    private static func addSoundtrack(to composition: AVMutableComposition, document: ProjectDocument,
+                                      projectDirectory: URL, videoDuration: CMTime) async throws -> AVAudioMix? {
         var cursor = CMTime.zero
         var mixParameters: [AVMutableAudioMixInputParameters] = []
+        var cleanedFiles: [URL: URL] = [:]
         for clip in document.timeline.clips {
+            try Task.checkCancellation()
             guard let take = document.take(id: clip.takeID) else { continue }
             let sourceRange = CMTimeRange(
                 start: CMTime(seconds: clip.sourceStart, preferredTimescale: 600),
@@ -328,8 +397,13 @@ enum ExportService {
             if let mic = take.microphoneFile {
                 let originalMic = projectDirectory.appendingPathComponent(mic)
                 var micURL = originalMic
-                if document.resolvedFinish.cleanVoice, let cleaned = try? VoiceCleaner.cleanedCopy(of: originalMic) {
-                    micURL = cleaned
+                if document.resolvedFinish.cleanVoice {
+                    if let cached = cleanedFiles[originalMic] {
+                        micURL = cached
+                    } else if let cleaned = try? VoiceCleaner.cleanedCopy(of: originalMic) {
+                        cleanedFiles[originalMic] = cleaned
+                        micURL = cleaned
+                    }
                 }
                 do {
                     if let params = try await insertAudio(
@@ -374,38 +448,10 @@ enum ExportService {
             try await insertClickSounds(document: document, into: composition, mixParameters: &mixParameters)
         }
 
-        try? FileManager.default.removeItem(at: destination)
-        let preset: String
-        if document.export.format == .prores {
-            switch document.export.proresProfile {
-            case .lt: preset = AVAssetExportPresetAppleProRes422LPCM
-            case .standard: preset = AVAssetExportPresetAppleProRes422LPCM
-            case .hq: preset = AVAssetExportPresetAppleProRes422LPCM
-            case .fourFourFour: preset = AVAssetExportPresetAppleProRes4444LPCM
-            }
-        } else {
-            preset = AVAssetExportPresetHighestQuality
-        }
-        guard let session = AVAssetExportSession(asset: composition, presetName: preset) else {
-            throw RecorderError.writerFailed
-        }
-        session.audioTimePitchAlgorithm = .spectral
-        if !mixParameters.isEmpty {
-            let mix = AVMutableAudioMix()
-            mix.inputParameters = mixParameters
-            session.audioMix = mix
-        }
-        session.outputURL = destination
-        session.outputFileType = fileType
-        let box = ExportSessionBox(session)
-        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
-            box.session.exportAsynchronously {
-                continuation.resume()
-            }
-        }
-        if box.session.status != .completed {
-            throw box.session.error ?? RecorderError.writerFailed
-        }
+        guard !mixParameters.isEmpty else { return nil }
+        let mix = AVMutableAudioMix()
+        mix.inputParameters = mixParameters
+        return mix
     }
 
     private static func insertAudio(
@@ -419,21 +465,23 @@ enum ExportService {
         guard FileManager.default.fileExists(atPath: url.path) else { return nil }
         let asset = AVURLAsset(url: url)
         guard let track = try await asset.loadTracks(withMediaType: .audio).first else { return nil }
-        let assetDuration = try await asset.load(.duration)
-        let available = CMTimeSubtract(assetDuration, range.start)
-        guard available.seconds > 0.01 else { return nil }
-        let clipped = CMTimeRange(start: range.start, duration: CMTimeMinimum(range.duration, available))
+        let available = try await track.load(.timeRange)
+        let clipped = CMTimeRangeGetIntersection(range, otherRange: available)
+        guard clipped.isValid, !clipped.isEmpty, clipped.duration.seconds > 0 else { return nil }
+        // Camera and mic devices can begin after the first screen frame.
+        let gap = CMTimeMultiplyByFloat64(clipped.start - range.start, multiplier: 1 / max(speed, 0.05))
+        let start = cursor + gap
         guard let compositionTrack = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
             return nil
         }
-        try compositionTrack.insertTimeRange(clipped, of: track, at: cursor)
-        let inserted = CMTimeRange(start: cursor, duration: clipped.duration)
+        try compositionTrack.insertTimeRange(clipped, of: track, at: start)
+        let inserted = CMTimeRange(start: start, duration: clipped.duration)
         if abs(speed - 1) > 0.01 {
             let scaled = CMTimeMultiplyByFloat64(clipped.duration, multiplier: 1 / max(speed, 0.05))
             compositionTrack.scaleTimeRange(inserted, toDuration: scaled)
         }
         let params = AVMutableAudioMixInputParameters(track: compositionTrack)
-        params.setVolume(Float(max(volume, 0)), at: cursor)
+        params.setVolume(Float(max(volume, 0)), at: start)
         return params
     }
 

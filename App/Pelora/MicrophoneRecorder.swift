@@ -12,7 +12,8 @@ final class MicrophoneRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDe
     private var started = false
     private var audioTime = CMTime.zero
     private(set) var outputURL: URL?
-    private(set) var level: Float = 0
+    private var peakLevel: Float = 0
+    var level: Float { lock.withLock { peakLevel } }
 
     static func devices() -> [AVCaptureDevice] {
         AVCaptureDevice.DiscoverySession(
@@ -24,11 +25,6 @@ final class MicrophoneRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDe
 
     func start(to url: URL, clock: RecordingClock, deviceID: String? = nil, stereo: Bool = false) throws {
         self.clock = clock
-        outputURL = url
-        started = false
-        audioTime = .zero
-        level = 0
-        try? FileManager.default.removeItem(at: url)
 
         session.beginConfiguration()
         session.inputs.forEach { session.removeInput($0) }
@@ -38,7 +34,10 @@ final class MicrophoneRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDe
             session.commitConfiguration()
             throw RecorderError.microphoneUnavailable
         }
-        let deviceInput = try AVCaptureDeviceInput(device: device)
+        guard let deviceInput = try? AVCaptureDeviceInput(device: device) else {
+            session.commitConfiguration()
+            throw RecorderError.microphoneUnavailable
+        }
         guard session.canAddInput(deviceInput) else {
             session.commitConfiguration()
             throw RecorderError.microphoneUnavailable
@@ -61,6 +60,16 @@ final class MicrophoneRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDe
         session.addOutput(output)
         session.commitConfiguration()
 
+        try prepareWriter(to: url, stereo: stereo)
+        session.startRunning()
+    }
+
+    func prepareWriter(to url: URL, stereo: Bool) throws {
+        outputURL = url
+        started = false
+        audioTime = .zero
+        lock.withLock { peakLevel = 0 }
+        try? FileManager.default.removeItem(at: url)
         let assetWriter = try AVAssetWriter(outputURL: url, fileType: .m4a)
         assetWriter.movieFragmentInterval = CMTime(seconds: 2, preferredTimescale: 600)
         let audioInput = AVAssetWriterInput(mediaType: .audio, outputSettings: [
@@ -70,16 +79,17 @@ final class MicrophoneRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDe
             AVEncoderBitRateKey: stereo ? 192_000 : 128_000
         ])
         audioInput.expectsMediaDataInRealTime = true
-        if assetWriter.canAdd(audioInput) {
-            assetWriter.add(audioInput)
-        }
+        guard assetWriter.canAdd(audioInput) else { throw RecorderError.writerFailed }
+        assetWriter.add(audioInput)
         writer = assetWriter
         input = audioInput
-        session.startRunning()
     }
 
     func stop() async {
-        session.stopRunning()
+        if session.isRunning { session.stopRunning() }
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume() }
+        }
         let snapshot = takeSnapshot()
         if snapshot.started, let writer = snapshot.writer, writer.status == .writing {
             snapshot.input?.markAsFinished()
@@ -107,37 +117,21 @@ final class MicrophoneRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDe
         from connection: AVCaptureConnection
     ) {
         guard let clock, !clock.isPaused else { return }
+        append(sampleBuffer, at: clock.now())
+    }
+
+    func append(_ sampleBuffer: CMSampleBuffer, at elapsed: Double) {
+        guard CMSampleBufferDataIsReady(sampleBuffer), CMSampleBufferGetNumSamples(sampleBuffer) > 0 else { return }
         updateLevel(sampleBuffer)
         lock.lock()
         defer { lock.unlock() }
         guard let writer, let input else { return }
         if !started {
-            writer.startWriting()
+            guard writer.startWriting() else { return }
             writer.startSession(atSourceTime: .zero)
             started = true
         }
-        guard input.isReadyForMoreMediaData else { return }
-        let duration = Self.audioDuration(sampleBuffer)
-        let stamped = CMTime(seconds: max(clock.now(), audioTime.seconds), preferredTimescale: 600)
-        var timing = CMSampleTimingInfo(
-            duration: duration,
-            presentationTimeStamp: stamped,
-            decodeTimeStamp: .invalid
-        )
-        var retimed: CMSampleBuffer?
-        CMSampleBufferCreateCopyWithNewTiming(
-            allocator: kCFAllocatorDefault,
-            sampleBuffer: sampleBuffer,
-            sampleTimingEntryCount: 1,
-            sampleTimingArray: &timing,
-            sampleBufferOut: &retimed
-        )
-        if let retimed {
-            input.append(retimed)
-            if duration.isValid && duration.seconds > 0 {
-                audioTime = CMTimeAdd(stamped, duration)
-            }
-        }
+        AssetWriterSupport.appendPCM(sampleBuffer, at: elapsed, to: input, cursor: &audioTime, standalone: true)
     }
 
     private func updateLevel(_ sampleBuffer: CMSampleBuffer) {
@@ -151,26 +145,7 @@ final class MicrophoneRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDe
                 CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: byteCount, destination: base)
             }
         }
-        let peak = data.map { abs(Float($0) / Float(Int16.max)) }.max() ?? 0
-        lock.lock()
-        level = peak
-        lock.unlock()
-    }
-
-    private static func audioDuration(_ sampleBuffer: CMSampleBuffer) -> CMTime {
-        let duration = CMSampleBufferGetDuration(sampleBuffer)
-        if duration.isValid && duration.seconds > 0 {
-            return duration
-        }
-        let count = CMSampleBufferGetNumSamples(sampleBuffer)
-        var rate = 48_000.0
-        if let format = CMSampleBufferGetFormatDescription(sampleBuffer),
-           let description = CMAudioFormatDescriptionGetStreamBasicDescription(format) {
-            let sampleRate = description.pointee.mSampleRate
-            if sampleRate > 0 {
-                rate = sampleRate
-            }
-        }
-        return CMTime(seconds: Double(max(count, 1)) / rate, preferredTimescale: 48_000)
+        let peak = data.reduce(Float(0)) { max($0, abs(Float($1)) / Float(Int16.max)) }
+        lock.withLock { peakLevel = peak }
     }
 }

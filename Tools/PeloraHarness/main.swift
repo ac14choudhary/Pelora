@@ -572,18 +572,146 @@ struct PeloraHarness {
         return results
     }
 
+    static var pcm: [String: Any] { [
+        AVFormatIDKey: kAudioFormatLinearPCM, AVSampleRateKey: 48_000, AVNumberOfChannelsKey: 1,
+        AVLinearPCMBitDepthKey: 16, AVLinearPCMIsFloatKey: false, AVLinearPCMIsBigEndianKey: false
+    ] }
+
+    // Feed decoded PCM through the real microphone writer without opening a device.
+    static func writeNarration(project: URL) async throws -> Bool {
+        let folder = project.appendingPathComponent("takes/one")
+        let source = AVURLAsset(url: folder.appendingPathComponent("microphone.m4a"))
+        let url = folder.appendingPathComponent("narration.m4a")
+        let reader = try AVAssetReader(asset: source)
+        let track = try await source.loadTracks(withMediaType: .audio)[0]
+        let output = AVAssetReaderTrackOutput(track: track, outputSettings: pcm)
+        reader.add(output)
+        let mic = MicrophoneRecorder()
+        try mic.prepareWriter(to: url, stereo: false)
+        guard reader.startReading() else { throw HarnessError("Could not read synthetic voice") }
+        var end = 0.12
+        while let buffer = output.copyNextSampleBuffer() {
+            end += Double(CMSampleBufferGetNumSamples(buffer)) / 48_000
+            mic.append(buffer, at: end)
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        await mic.stop()
+        let recorded = AVURLAsset(url: url)
+        guard let saved = try await recorded.loadTracks(withMediaType: .audio).first else { return false }
+        let range = try await saved.load(.timeRange)
+        let file = try AVAudioFile(forReading: url)
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 12_000) else { return false }
+        try file.read(into: buffer)
+        guard let samples = buffer.floatChannelData?[0],
+              let onset = (0..<Int(buffer.frameLength)).first(where: { abs(samples[$0]) > 0.02 }) else { return false }
+        let start = Double(onset) / file.processingFormat.sampleRate
+        return mic.level > 0.01 && abs(start - 0.12) < 0.01 && abs(range.end.seconds - end) < 0.01
+    }
+
+    // A container with an audio track can still be missing either source.
+    // Measure the independent test signals in decoded mono PCM.
+    static func tones(_ asset: AVAsset, mix: AVAudioMix? = nil) async throws -> (voice: Double, mac: Double) {
+        let reader = try AVAssetReader(asset: asset)
+        let tracks = try await asset.loadTracks(withMediaType: .audio)
+        let output = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: pcm)
+        output.audioMix = mix
+        reader.add(output)
+        guard reader.startReading() else { throw HarnessError("Could not read mix") }
+        var samples = [Int16]()
+        while samples.count < 38_400, let buffer = output.copyNextSampleBuffer(),
+              let block = CMSampleBufferGetDataBuffer(buffer) {
+            let length = CMBlockBufferGetDataLength(block)
+            var chunk = [Int16](repeating: 0, count: length / 2)
+            let status = chunk.withUnsafeMutableBytes {
+                CMBlockBufferCopyDataBytes(block, atOffset: 0, dataLength: length, destination: $0.baseAddress!)
+            }
+            guard status == noErr else { throw HarnessError("Could not copy PCM") }
+            samples.append(contentsOf: chunk)
+        }
+        reader.cancelReading()
+        func amplitude(_ frequency: Double) -> Double {
+            guard samples.count >= 38_400 else { return 0 }
+            var x = 0.0, y = 0.0
+            for i in 14_400..<38_400 {
+                let angle = 2 * Double.pi * frequency * Double(i) / 48_000
+                x += Double(samples[i]) * cos(angle)
+                y += Double(samples[i]) * sin(angle)
+            }
+            return hypot(x, y) / (12_000 * 32_768)
+        }
+        return (amplitude(330), amplitude(440))
+    }
+
+    @MainActor
+    static func narrationChecks(document: ProjectDocument, project: URL, exported: URL) async throws -> [[String: Any]] {
+        var results: [[String: Any]] = []
+        var player: AVPlayer?
+        let model = AppModel(persistsPreferences: false) { item in
+            let muted = AVPlayer(playerItem: item)
+            muted.isMuted = true
+            player = muted
+            return muted
+        }
+        model.document = document
+        model.projectURL = project
+        model.seek(to: 0)
+        let renderer = PreviewRenderer()
+        let first = await renderer.render(PreviewRequest(model: model)!)
+        model.checkpoint()
+        model.selectedCameraVisible = false
+        let hidden = await renderer.render(PreviewRequest(model: model)!)
+        model.undo()
+        results.append(["feature": "Camera visible on frame one with a previously hidden look, hide and undo",
+                        "ok": first.map(magentaCorner) ?? 0 > 40 && hidden.map(magentaCorner) ?? 100 < 40 && model.selectedCameraVisible])
+
+        guard let sound = try await ExportService.previewSoundtrack(document: document, projectDirectory: project) else {
+            throw HarnessError("No editor soundtrack")
+        }
+        let preview = try await tones(sound.composition, mix: sound.mix)
+        let final = try await tones(AVURLAsset(url: exported))
+        results.append(["feature": "Both narration and Mac audio present in editor and export",
+                        "ok": preview.voice > 0.02 && preview.mac > 0.02 && final.voice > 0.02 && final.mac > 0.02,
+                        "preview": [preview.voice, preview.mac], "export": [final.voice, final.mac]])
+        var edited = document
+        edited.timeline.clips[0].volume = 0
+        if let silent = try await ExportService.previewSoundtrack(document: edited, projectDirectory: project) {
+            let muted = try await tones(silent.composition, mix: silent.mix)
+            results.append(["feature": "Clip volume mutes both sources in the editor", "ok": muted.mac < 0.001 && muted.voice < 0.001])
+        }
+        model.togglePlayback()
+        model.seek(to: 0.4)
+        model.togglePlayback()
+        for _ in 0..<100 {
+            try await Task.sleep(for: .milliseconds(25))
+            if model.playhead > 0.57 { break }
+        }
+        let synced = player.map { abs($0.currentTime().seconds - model.playhead) < 0.1 && $0.rate > 0 } ?? false
+        model.stopPlayback()
+        let stopped = model.playhead
+        try await Task.sleep(for: .milliseconds(80))
+        results.append(["feature": "Editor cancels stale audio, seeks, follows the audio clock and pauses",
+                        "ok": synced && stopped > 0.57 && model.lastError == nil && player?.rate == 0 && model.playhead == stopped])
+        return results
+    }
+
+
     static func matrixChecks(document: ProjectDocument, project: URL, root: URL) async throws -> [[String: Any]] {
         var results: [[String: Any]] = []
         let takeID = document.takes[0].id
 
-        var overlay = document
+        let saved = try await writeNarration(project: project)
+        results.append(["feature": "Microphone writer preserves PCM duration, start offset and level", "ok": saved])
+        var overlay = ProjectDocument(style: document.style, export: document.export)
+        var recording = document.takes[0]
+        recording.cameraFile = "takes/one/camera.mov"
+        recording.microphoneFile = "takes/one/narration.m4a"
+        overlay.style.webcam.visible = false
+        overlay.appendRecording(recording)
         overlay.export.format = .mp4
         overlay.export.longEdge = 640
         overlay.export.fps = 24
         overlay.zooms = []
         overlay.zoomSettings.enabled = false
-        overlay.takes[0].cameraFile = "takes/one/camera.mov"
-        overlay.style.webcam.visible = true
         overlay.style.webcam.corner = .bottomRight
         var overlayFinish = overlay.resolvedFinish
         overlayFinish.cameraStage = .overlay
@@ -599,6 +727,7 @@ struct PeloraHarness {
         }
         overlayCheck["feature"] = "camera overlay"
         results.append(overlayCheck)
+        results.append(contentsOf: try await narrationChecks(document: overlay, project: project, exported: overlayURL))
 
         var cutout = overlay
         var cutoutFinish = cutout.resolvedFinish
@@ -890,6 +1019,7 @@ struct PeloraHarness {
                         "ok": same && clean != nil && moving != nil && moving.map(rgba) != clean.map(rgba)])
 
         model.playhead = 0
+        model.projectURL = nil // Exercise the silent timer fallback.
         let start = ProcessInfo.processInfo.systemUptime
         model.togglePlayback()
         // Keep the main actor occupied for several frame intervals.

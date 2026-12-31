@@ -73,23 +73,7 @@ final class AppAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
             writer.startSession(atSourceTime: .zero)
             started = true
         }
-        guard input.isReadyForMoreMediaData else { return }
-        let stamped = CMTime(seconds: max(clock.now(), audioTime.seconds), preferredTimescale: 600)
-        var timing = CMSampleTimingInfo(duration: sampleBuffer.duration, presentationTimeStamp: stamped, decodeTimeStamp: .invalid)
-        var retimed: CMSampleBuffer?
-        CMSampleBufferCreateCopyWithNewTiming(
-            allocator: kCFAllocatorDefault,
-            sampleBuffer: sampleBuffer,
-            sampleTimingEntryCount: 1,
-            sampleTimingArray: &timing,
-            sampleBufferOut: &retimed
-        )
-        if let retimed {
-            input.append(retimed)
-            if sampleBuffer.duration.isValid {
-                audioTime = CMTimeAdd(stamped, sampleBuffer.duration)
-            }
-        }
+        AssetWriterSupport.appendPCM(sampleBuffer, at: clock.now(), to: input, cursor: &audioTime, standalone: true)
     }
 
     private func snapshotWriter() -> (writer: AVAssetWriter?, input: AVAssetWriterInput?, started: Bool) {

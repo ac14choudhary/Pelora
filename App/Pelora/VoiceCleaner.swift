@@ -2,8 +2,19 @@ import AVFoundation
 import Foundation
 
 enum VoiceCleaner {
+    private static let lock = NSLock()
+
     /// High-pass and a quiet-gate, written beside the original narration.
     static func cleanedCopy(of url: URL) throws -> URL {
+        lock.lock()
+        defer { lock.unlock() }
+        try Task.checkCancellation()
+        let output = url.deletingLastPathComponent().appendingPathComponent("microphone-clean.caf")
+        let modified = try url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate
+        if let modified, let date = try? output.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate,
+           date >= modified, let cached = try? AVAudioFile(forReading: output), cached.length > 0 {
+            return output
+        }
         let input = try AVAudioFile(forReading: url)
         let format = input.processingFormat
         let frames = AVAudioFrameCount(input.length)
@@ -32,8 +43,9 @@ enum VoiceCleaner {
                 samples[index] = max(-1, min(1, gated))
             }
         }
-        let output = url.deletingLastPathComponent().appendingPathComponent("microphone-clean.caf")
-        try? FileManager.default.removeItem(at: output)
+        try Task.checkCancellation()
+        let temporary = output.deletingLastPathComponent().appendingPathComponent(UUID().uuidString + ".caf")
+        defer { try? FileManager.default.removeItem(at: temporary) }
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: format.sampleRate,
@@ -43,8 +55,15 @@ enum VoiceCleaner {
             AVLinearPCMIsBigEndianKey: false,
             AVLinearPCMIsNonInterleaved: false
         ]
-        let file = try AVAudioFile(forWriting: output, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
-        try file.write(from: buffer)
+        do {
+            let file = try AVAudioFile(forWriting: temporary, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: false)
+            try file.write(from: buffer)
+        }
+        if FileManager.default.fileExists(atPath: output.path) {
+            _ = try FileManager.default.replaceItemAt(output, withItemAt: temporary)
+        } else {
+            try FileManager.default.moveItem(at: temporary, to: output)
+        }
         return output
     }
 }

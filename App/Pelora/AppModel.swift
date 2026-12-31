@@ -13,7 +13,11 @@ final class AppModel {
     static let shared = AppModel()
     private let persistsPreferences: Bool
 
-    init(persistsPreferences: Bool = true) {
+    private let makeAudioPlayer: (AVPlayerItem) -> AVPlayer
+
+    init(persistsPreferences: Bool = true,
+         makeAudioPlayer: @escaping (AVPlayerItem) -> AVPlayer = { AVPlayer(playerItem: $0) }) {
+        self.makeAudioPlayer = makeAudioPlayer
         self.persistsPreferences = persistsPreferences
         capture.onStreamStopped = { [weak self] in
             guard let self, self.isRecording, !self.isStopping else { return }
@@ -108,6 +112,7 @@ final class AppModel {
     var lastRecordingOptions: RecordingOptions?
     var recoveredTakeMessage: String?
     var micLevel: Float = 0
+    var isRecordingMicrophone: Bool { isRecording && lastRecordingOptions?.microphone == true }
     var solidHex = "#F5F0E6"
     var captionHex = "#F5F0E6"
     var clickHex = "#C46A3A"
@@ -147,12 +152,27 @@ final class AppModel {
     var canRedo: Bool { !busy && !redoStack.isEmpty }
     let hotkeys = HotkeyCenter()
     private var recordTimer: Timer?
+    @ObservationIgnored private var audioPreparation: Task<Void, Never>?
+    @ObservationIgnored private var audioPlayer: AVPlayer?
     @ObservationIgnored private var displayLink: CADisplayLink?
     private var playTimer: Timer?
     @ObservationIgnored private var lastPlaybackTick: TimeInterval = 0
 
     var selectedClip: Clip? {
         document.timeline.clips.first { $0.id == selectedClipID }
+    }
+
+    var selectedCameraVisible: Bool {
+        get {
+            guard let clip = selectedClip, let take = document.take(id: clip.takeID) else { return false }
+            return document.showsCamera(for: take, atOutputTime: playhead)
+        }
+        set {
+            guard let clip = selectedClip,
+                  let index = document.takes.firstIndex(where: { $0.id == clip.takeID }),
+                  document.takes[index].cameraFile != nil else { return }
+            document.takes[index].cameraVisible = newValue
+        }
     }
 
     func bootstrap() {
@@ -261,6 +281,7 @@ final class AppModel {
     func startRecording(_ options: RecordingOptions) async {
         lastError = nil
         guard !busy else { return }
+        stopPlayback()
         isStarting = true
         defer { isStarting = false }
         // The stream itself validates the grant. A Core Graphics preflight
@@ -268,12 +289,10 @@ final class AppModel {
         if !PermissionCenter.accessibilityGranted() {
             statusMessage = "Recording without cursor effects."
         }
-        var options = options
         if options.microphone {
-            let granted = await PermissionCenter.requestMicrophone()
-            if !granted {
-                options.microphone = false
-                statusMessage = "Microphone permission was not granted. The take continues without narration."
+            guard await PermissionCenter.requestMicrophone() else {
+                lastError = "Allow Microphone in System Settings or turn it off to record without narration."
+                return
             }
         }
         if options.camera {
@@ -293,6 +312,7 @@ final class AppModel {
             try await capture.start(options, into: project)
             PermissionCenter.log.notice("Capture started.")
             elapsed = 0
+            micLevel = 0
             isRecording = true
             setRecordingBarVisible(showRecordingControls)
             setCameraPreviewVisible(options.camera && showCameraPreview)
@@ -349,12 +369,12 @@ final class AppModel {
         do {
             let index = document.takes.count + 1
             let finished = try await capture.stop(name: "Take \(index)")
-            document.appendTake(finished.take)
+            document.appendRecording(finished.take)
             inspector = .frame
             selectedClipID = document.timeline.clips.last?.id
             selectedZoomID = nil
             selectedLayoutID = nil
-            playhead = max(0, document.timeline.outputDuration - finished.take.duration)
+            playhead = document.timeline.outputStart(ofClipAt: document.timeline.clips.count - 1)
             isRecording = false
             isPaused = false
             setRecordingBarVisible(false)
@@ -365,8 +385,15 @@ final class AppModel {
             statusMessage = capture.recordsSystemPointer
                 ? "Recorded the Mac pointer in the video. Allow Accessibility for editable cursor effects."
                 : "Take \(index) added to the timeline."
+            var warnings: [String] = []
             if lastRecordingOptions?.camera == true, finished.take.cameraFile == nil {
-                lastError = "The screen was recorded, but the camera didn’t send any video. Check your camera connection."
+                warnings.append("No camera video was saved. Check the camera connection.")
+            }
+            if lastRecordingOptions?.microphone == true, finished.take.microphoneFile == nil {
+                warnings.append("No microphone audio was saved. Check the input in Recording options.")
+            }
+            if !warnings.isEmpty {
+                lastError = "The screen was recorded. " + warnings.joined(separator: " ")
             }
             try save()
             refreshWaveform()
@@ -602,6 +629,38 @@ final class AppModel {
             playhead = 0
         }
         isPlaying = true
+        guard let projectURL else {
+            startPlaybackClock()
+            return
+        }
+        let film = document
+        let start = CMTime(seconds: playhead, preferredTimescale: 60_000)
+        audioPreparation = Task { [weak self] in
+            do {
+                let sound = try await ExportService.previewSoundtrack(document: film, projectDirectory: projectURL)
+                guard let self, !Task.isCancelled, self.isPlaying else { return }
+                if let sound {
+                    let player = self.makeAudioPlayer(sound.playerItem())
+                    self.audioPlayer = player
+                    let ready = await player.seek(to: start, toleranceBefore: .zero, toleranceAfter: .zero)
+                    guard !Task.isCancelled, self.isPlaying, self.audioPlayer === player else { return }
+                    if ready {
+                        player.play()
+                    } else {
+                        self.audioPlayer = nil
+                        self.lastError = "Couldn’t seek the audio. Pause and play again to retry."
+                    }
+                }
+                self.startPlaybackClock()
+            } catch {
+                guard let self, !Task.isCancelled, self.isPlaying else { return }
+                self.lastError = "Couldn’t preview the audio. \(error.localizedDescription)"
+                self.startPlaybackClock()
+            }
+        }
+    }
+
+    private func startPlaybackClock() {
         lastPlaybackTick = CACurrentMediaTime()
         if let window = mainWindow {
             let link = window.displayLink(target: self, selector: #selector(displayTick(_:)))
@@ -626,13 +685,29 @@ final class AppModel {
     private func advancePlayback(to now: TimeInterval) {
         guard isPlaying, now > lastPlaybackTick else { return }
         let end = document.timeline.outputDuration
-        playhead = min(end, playhead + (now - lastPlaybackTick))
+        var next = playhead + (now - lastPlaybackTick)
+        if let player = audioPlayer {
+            if player.status == .failed || player.currentItem?.status == .failed {
+                lastError = "Audio playback failed. Check the source tracks in Audio."
+                player.pause()
+                audioPlayer = nil
+            } else if player.timeControlStatus != .paused {
+                // Follow the audio clock through buffering, seeks and slow renders.
+                let seconds = player.currentTime().seconds
+                if seconds.isFinite { next = max(playhead, seconds) }
+            }
+        }
+        playhead = min(end, next)
         lastPlaybackTick = now
         followPlayhead()
         if playhead >= end { stopPlayback() }
     }
 
     func stopPlayback() {
+        audioPreparation?.cancel()
+        audioPreparation = nil
+        audioPlayer?.pause()
+        audioPlayer = nil
         displayLink?.invalidate()
         displayLink = nil
         isPlaying = false
@@ -839,6 +914,7 @@ final class AppModel {
     }
 
     func chooseMusic() {
+        stopPlayback()
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.audio, .mp3, .wav, .aiff]
         panel.message = "Choose music to sit under the film."
@@ -897,9 +973,9 @@ final class AppModel {
         let sampler = MediaSampler()
         guard let screen = sampler.image(at: moment.sourceTime, url: projectURL.appendingPathComponent(take.screenFile)) else { return }
         let delay = document.resolvedFinish.cameraDelay
-        let camera = take.cameraFile.flatMap {
+        let camera = document.showsCamera(for: take, atOutputTime: playhead) ? take.cameraFile.flatMap {
             sampler.image(at: max(0, moment.sourceTime - delay), url: projectURL.appendingPathComponent($0))
-        }
+        } : nil
         let canvas = document.export.canvas(aspect: document.style.aspect)
         guard let image = FrameComposer.render(
             screen: .image(screen),
@@ -1352,7 +1428,8 @@ final class AppModel {
                 cursor: cursor
             )
             if document.take(id: takeID) == nil {
-                document.appendTake(take)
+                document.appendRecording(take)
+                seek(to: document.timeline.outputStart(ofClipAt: document.timeline.clips.count - 1))
                 inspector = .frame
                 showRecorder = false
                 lastError = nil
@@ -1387,6 +1464,7 @@ final class AppModel {
               let data = try? Data(contentsOf: lastLookURL(legacy: legacy)),
               let preset = try? JSONDecoder().decode(LookPreset.self, from: data) else { return }
         document.style = preset.style
+        document.style.webcam.visible = true
         // Keep deliberate choices. Retire the low-margin Linen setup from the old launcher.
         if preset.style.background.kind == .image ||
             (legacy && preset.style.background.kind == .generated && preset.style.background.generatedID == "linen" && preset.style.padding <= 0.08) {
