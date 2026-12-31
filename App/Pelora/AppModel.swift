@@ -87,7 +87,14 @@ final class AppModel {
     var showCommandMenu = false
     var commandQuery = ""
     var waveform: [Float] = []
-    var inspector = InspectorTab.frame
+    var showsClips = true
+    var showsTimelineTracks = true
+    var showsInspector = true
+    var inspector = InspectorTab.frame {
+        // Clicking an item in the timeline also reopens its inspector
+        // when the hidden tab was already selected.
+        didSet { showsInspector = true }
+    }
     var isStarting = false
     var isStopping = false
     weak var mainWindow: NSWindow?
@@ -379,9 +386,6 @@ final class AppModel {
             isPaused = false
             setRecordingBarVisible(false)
             SpeakerNotesPanel.shared.hide()
-            if let take = document.takes.last {
-                document.style.aspect = AutoAspect.nearest(width: take.pixelWidth, height: take.pixelHeight)
-            }
             statusMessage = capture.recordsSystemPointer
                 ? "Recorded the Mac pointer in the video. Allow Accessibility for editable cursor effects."
                 : "Take \(index) added to the timeline."
@@ -1460,20 +1464,10 @@ final class AppModel {
 
     private func applyLastLookIfEmpty() {
         let legacy = !FileManager.default.fileExists(atPath: lastLookURL().path)
-        guard document.takes.isEmpty,
+        guard projectURL == nil, document.takes.isEmpty,
               let data = try? Data(contentsOf: lastLookURL(legacy: legacy)),
               let preset = try? JSONDecoder().decode(LookPreset.self, from: data) else { return }
-        document.style = preset.style
-        document.style.webcam.visible = true
-        // Keep deliberate choices. Retire the low-margin Linen setup from the old launcher.
-        if preset.style.background.kind == .image ||
-            (legacy && preset.style.background.kind == .generated && preset.style.background.generatedID == "linen" && preset.style.padding <= 0.08) {
-            document.style.background = BackgroundStyle()
-            document.style.padding = StageStyle().padding
-        }
-        document.cursorStyle = preset.cursorStyle
-        document.finish = preset.finish
-        document.export = preset.export
+        document.applyLastLook(preset, legacy: legacy)
     }
 }
 

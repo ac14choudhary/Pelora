@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct KitSelect<Value: Hashable>: View {
+    @Environment(\.isEditorInspector) private var inline
     @Environment(\.beforeInspectorEdit) private var beforeEdit
     var title: String
     @Binding var selection: Value
@@ -12,19 +13,22 @@ struct KitSelect<Value: Hashable>: View {
     @FocusState private var focused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let layout = inline ? AnyLayout(HStackLayout(spacing: 8)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 6))
+        layout {
             if !title.isEmpty {
                 Text(title)
                     .font(.system(size: 12, weight: .medium))
                     .foregroundStyle(KitTokens.foreground)
-                    .lineLimit(1)
+                    .lineLimit(inline ? 2 : 1)
+                    .frame(width: inline ? 84 : nil, alignment: .leading)
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Button {
                 open.toggle()
             } label: {
                 HStack(spacing: 8) {
                     Text(currentLabel)
-                        .font(.system(size: 14))
+                        .font(.system(size: inline ? 12 : 14))
                         .foregroundStyle(KitTokens.foreground)
                         .lineLimit(1)
                     Spacer(minLength: 8)
@@ -32,8 +36,8 @@ struct KitSelect<Value: Hashable>: View {
                         .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(KitTokens.mutedForeground)
                 }
-                .padding(.horizontal, 12)
-                .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                .padding(.horizontal, inline ? 8 : 12)
+                .frame(maxWidth: .infinity, minHeight: inline ? 32 : 36, alignment: .leading)
                 .background(hovering ? KitTokens.accent : KitTokens.background)
                 .clipShape(RoundedRectangle(cornerRadius: KitTokens.radiusMd, style: .continuous))
                 .overlay(
@@ -83,6 +87,7 @@ struct KitSelect<Value: Hashable>: View {
             }
             .accessibilityLabel(title.isEmpty ? "Select" : title)
             .accessibilityValue(currentLabel)
+            .help(currentLabel)
         }
     }
 

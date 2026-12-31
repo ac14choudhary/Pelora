@@ -15,15 +15,19 @@ Projects are saved as `.pelora` packages under `~/Movies/Pelora`.
 
 ## Recording controls and editing
 
-- Drag the six dots on the left of the floating bar to move it. The eye icon hides it for the current take. Click Pelora’s menu bar icon and choose **Show recording controls** to restore it. To start without the bar, turn off **Recording options → Show floating controls**.
+New films start at **1920 × 1080**. Use the size menu at the top of the editor to change the aspect ratio or resolution. The shape button beside **Canvas → Frame → Shape** matches the selected take. Opening a saved film or adding a recording keeps the film’s chosen dimensions.
+
+Use the sidebar icons at either end of the toolbar to hide or restore [Clips](docs/spacing/rail-v12.png) and the [inspector](docs/spacing/inspector-v12.png). The chevron by the playback time hides timeline tracks while leaving Play, Stop and Seek available. [See the larger preview](docs/spacing/focus-v12.png). Selecting a clip or zoom opens its inspector again.
+
+- Drag the six dots on the left of the floating bar to move it. The red square finishes recording and opens the editor. The eye icon hides it for the current take. Click Pelora’s menu bar icon and choose **Show recording controls** to restore it. To start without the bar, turn off **Recording options → Show floating controls**.
 - The bar, live camera preview, notes and launcher are excluded from new screen and area captures. Window capture records only the selected window. If macOS cannot confirm that the recorder can be excluded, the floating controls stay hidden. Use the menu bar or **⌃⌥⌘R** to finish.
 - After recording, **Canvas** opens on the right. Choose Motion, Gallery, Solid, Gradient or Image under **Background**. Use the 12% margin preset to try the new framing on existing films. Save the film to keep edits.
-- Select a numbered clip on the left to jump to its start. **Up** moves it earlier in the film and **Down** moves it later. These controls appear when the film has more than one clip. Hover over a button for help. **Record screen** and **Import video** append to the current film.
-- Use the [icons above Seek](docs/spacing/compact-v9.png) or press **Space** to play and pause. Hover over an icon to see its name. The scissors split a clip at the playhead (**⌘B**). The red trash can removes the selected clip and keeps the source recording.
+- Select a numbered thumbnail on the left to jump to the start of a clip. Hover for the recording name, duration and speed. **Up** moves it earlier in the film and **Down** moves it later. These controls appear when the film has more than one clip. Hover over a button for help. Use the circle to **Record screen** or the film stack to **Import video** at the bottom of the sidebar.
+- Use the [icons above Seek](docs/spacing/compact-v12.png) or press **Space** to play and pause. The square stops playback and returns to the beginning. Hover over an icon to see its name. The scissors split a clip at the playhead (**⌘B**). The red trash can removes the selected clip and keeps the source recording.
 - Click or drag **Seek** to position the playhead. The scissors become available inside a clip. Drag a selected clip’s edge to preview the trim. The arrows in the header undo or redo edits, including clip reordering and trimming.
 - Click the magnifying glass with a plus sign (**Add zoom**) to start a fixed zoom at the playhead and preview its midpoint. To edit an existing zoom, click its block in the Zooms lane or select it from the Zoom list. Manual edits are kept when you rebuild automatic zooms.
 - Choose **MP4** or **MOV** and **60 fps** for smooth motion. The editor targets 60 Hz and uses a smaller preview during playback. Export uses the resolution selected in the export sheet.
-- The right sidebar also groups clip edits and annotations under **Clip**, cursor styling under **Pointer**, and webcam placement under **Camera**. **Audio**, **Captions** and **Privacy** each have their own tab. Keyboard shortcut overlays are under **Captions**.
+- The inspector shows eight tools in a single row. Hover for names, and click a section heading to collapse it. It groups clip edits and annotations under **Clip**, cursor styling under **Pointer**, and webcam placement under **Camera**. **Audio**, **Captions** and **Privacy** each have their own tab. Keyboard shortcut overlays are under **Captions**.
 
 ### Record yourself with the screen
 
@@ -39,7 +43,7 @@ Press **Play** to hear your microphone and Mac audio together. The editor uses t
 
 If there is no separate microphone track, sound recorded inside a video can still play. Voice cleanup cannot recover speech that was never recorded. Enable **Microphone** before the next take.
 
-[Voice setup](docs/spacing/voice-v11.png) · [Recording level](docs/spacing/meter-v11.png) · [Audio inspector](docs/spacing/sound-v11.png) · [Missing microphone track](docs/spacing/missing-v11.png)
+[Voice setup](docs/spacing/voice-v11.png) · [Recording level](docs/spacing/bar-v12.png) · [Audio inspector](docs/spacing/sound-v11.png) · [Missing microphone track](docs/spacing/missing-v11.png)
 
 
 ### Zoom movement

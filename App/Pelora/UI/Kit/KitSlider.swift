@@ -5,6 +5,7 @@ extension EnvironmentValues {
 }
 
 struct KitSlider: View {
+    @Environment(\.isEditorInspector) private var inspector
     @Environment(\.beforeInspectorEdit) private var beforeEdit
     @Binding var value: Double
     var range: ClosedRange<Double>
@@ -19,15 +20,15 @@ struct KitSlider: View {
             let width = max(geo.size.width, 16)
             let span = max(range.upperBound - range.lowerBound, 0.0001)
             let fraction = min(max((value - range.lowerBound) / span, 0), 1)
-            let thumb: CGFloat = 16
+            let thumb: CGFloat = inspector ? 14 : 16
             let travel = max(width - thumb, 1)
             ZStack(alignment: .leading) {
                 Capsule()
                     .fill(KitTokens.secondary)
-                    .frame(height: 6)
+                    .frame(height: inspector ? 4 : 6)
                 Capsule()
-                    .fill(KitTokens.primary)
-                    .frame(width: thumb / 2 + travel * fraction, height: 6)
+                    .fill(inspector ? PeloraTheme.lagoon : KitTokens.primary)
+                    .frame(width: thumb / 2 + travel * fraction, height: inspector ? 4 : 6)
                 Circle()
                     .fill(KitTokens.background)
                     .overlay(Circle().stroke(KitTokens.primary.opacity(0.5), lineWidth: KitTokens.hairline))

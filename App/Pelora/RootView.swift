@@ -11,9 +11,17 @@ struct RootView: View {
                     Text(model.isPaused ? "Paused" : "Recording").font(PeloraTheme.title)
                     Text(timeLabel(model.elapsed)).font(.system(size: 40, design: .monospaced))
                     HStack {
-                        Button(model.isPaused ? "Resume" : "Pause") { model.togglePause() }
-                        Button("Finish") { Task { await model.finishRecording() } }
-                    }.disabled(model.isStopping)
+                        Button(model.isPaused ? "Resume" : "Pause", systemImage: model.isPaused ? "play.fill" : "pause.fill") {
+                            model.togglePause()
+                        }
+                        .kitTooltip(model.isPaused ? "Resume recording" : "Pause recording")
+                        Button("Finish recording", systemImage: "stop.fill") { Task { await model.finishRecording() } }
+                            .buttonStyle(PeloraButtonStyle(kind: .destructive, size: .icon))
+                            .kitTooltip("Finish recording and open this take")
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(PeloraButtonStyle(size: .icon))
+                    .disabled(model.isStopping)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
             } else if model.usesLauncher {
                 RecordSheet(model: model)
@@ -34,18 +42,21 @@ struct RootView: View {
                 header
                 Divider().overlay(PeloraTheme.line)
                 HStack(spacing: 0) {
-                    TakeRail(model: model)
-                        .frame(width: compact ? 184 : 204)
-                    Divider().overlay(PeloraTheme.line)
+                    if model.showsClips {
+                        TakeRail(model: model)
+                            .frame(width: compact ? 108 : 120)
+                        Divider().overlay(PeloraTheme.line)
+                    }
                     VStack(spacing: 0) {
                         StagePreview(model: model)
                         Divider().overlay(PeloraTheme.line)
                         TimelinePane(model: model, compact: compact)
-                            .frame(height: compact ? 248 : 272)
                     }
-                    Divider().overlay(PeloraTheme.line)
-                    InspectorPane(model: model)
-                        .frame(width: compact ? 288 : 316)
+                    if model.showsInspector {
+                        Divider().overlay(PeloraTheme.line)
+                        InspectorPane(model: model)
+                            .frame(width: compact ? 272 : 288)
+                    }
                 }
                 statusBar
             }
@@ -55,54 +66,89 @@ struct RootView: View {
     }
 
     private var header: some View {
-        HStack(spacing: 8) {
-            Text("Pelora")
-                .font(PeloraTheme.title)
-                .foregroundStyle(PeloraTheme.ink)
+        HStack(spacing: 4) {
+            Button("Clips", systemImage: "sidebar.left") { model.showsClips.toggle() }
+                .kitTooltip(model.showsClips ? "Hide clips" : "Show clips")
+                .accessibilityValue(model.showsClips ? "Visible" : "Hidden")
+            Text("Pelora").font(PeloraTheme.title).foregroundStyle(PeloraTheme.ink)
+                .padding(.trailing, 8)
             KitInput(placeholder: "Film name", text: $model.document.name, label: "Film name")
                 .frame(maxWidth: 200)
             Spacer(minLength: 8)
-            Group {
-                Button { model.undo() } label: { Image(systemName: "arrow.uturn.backward") }
-                    .buttonStyle(PeloraButtonStyle(kind: .quiet, size: .sm))
-                    .disabled(!model.canUndo)
-                    .accessibilityLabel("Undo").kitTooltip("Undo the last edit. ⌘Z")
-                Button { model.redo() } label: { Image(systemName: "arrow.uturn.forward") }
-                    .buttonStyle(PeloraButtonStyle(kind: .quiet, size: .sm))
-                    .disabled(!model.canRedo)
-                    .accessibilityLabel("Redo").kitTooltip("Redo the last undone edit. ⇧⌘Z")
-                Button("Commands") { model.showCommandMenu = true }
-                    .buttonStyle(PeloraButtonStyle(kind: .quiet))
-                    .kitTooltip("Find a command")
-                    .accessibilityLabel("Commands")
-                if model.recoveredTakeMessage != nil {
-                    Button("Recover take") { model.adoptRecoveredTake() }
-                        .buttonStyle(PeloraButtonStyle())
-                }
-                Button("Open") { model.openProject() }
-                    .buttonStyle(PeloraButtonStyle())
-                    .kitTooltip("Open a saved Pelora film. ⌘O").accessibilityLabel("Open")
-                Button("Save") {
-                    do {
-                        try model.save()
-                        model.statusMessage = "Film saved."
-                        model.lastError = nil
-                    } catch {
-                        model.lastError = error.localizedDescription
+            canvasMenu
+            Spacer(minLength: 8)
+            if model.recoveredTakeMessage != nil {
+                Button("Recover take", systemImage: "arrow.counterclockwise.circle") { model.adoptRecoveredTake() }
+                    .kitTooltip("Recover interrupted recording")
+            }
+            Button("Undo", systemImage: "arrow.uturn.backward") { model.undo() }
+                .disabled(!model.canUndo).kitTooltip("Undo (⌘Z)")
+            Button("Redo", systemImage: "arrow.uturn.forward") { model.redo() }
+                .disabled(!model.canRedo).kitTooltip("Redo (⇧⌘Z)")
+            Rectangle().fill(PeloraTheme.line).frame(width: 1, height: 20).padding(.horizontal, 4)
+            Button("Commands", systemImage: "command") { model.showCommandMenu = true }
+                .kitTooltip("Find a command (⌘K)")
+            Button("Open film", systemImage: "folder") { model.openProject() }
+                .kitTooltip("Open film (⌘O)")
+            Button("Save film", systemImage: "square.and.arrow.down") { model.saveFromMenu() }
+                .disabled(model.document.takes.isEmpty).kitTooltip("Save film (⌘S)")
+            Button("Export") { model.showExporter = true }
+                .buttonStyle(PeloraButtonStyle(kind: .primary))
+                .disabled(model.busy || model.document.timeline.clips.isEmpty)
+                .kitTooltip("Export film (⌘E)")
+                .padding(.horizontal, 4)
+            Button("Inspector", systemImage: "sidebar.right") { model.showsInspector.toggle() }
+                .kitTooltip(model.showsInspector ? "Hide inspector" : "Show inspector")
+                .accessibilityValue(model.showsInspector ? "Visible" : "Hidden")
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(PeloraButtonStyle(kind: .quiet, size: .icon))
+        .padding(.horizontal, 12)
+        .frame(height: 52)
+        .background(PeloraTheme.card)
+    }
+
+    private var canvasMenu: some View {
+        let aspect = model.document.style.aspect
+        let spec = model.document.export
+        return Menu {
+            Section("Aspect ratio") {
+                ForEach(AspectPreset.allCases) { choice in
+                    Button {
+                        guard choice != aspect else { return }
+                        model.checkpoint()
+                        model.document.style.aspect = choice
+                    } label: {
+                        if choice == aspect { Label(choice.label, systemImage: "checkmark") }
+                        else { Text(choice.label) }
                     }
                 }
-                .buttonStyle(PeloraButtonStyle())
-                .disabled(model.document.takes.isEmpty)
-                .kitTooltip("Save this film and its edits. ⌘S").accessibilityLabel("Save")
-                Button("Export") { model.showExporter = true }
-                    .buttonStyle(PeloraButtonStyle(kind: .primary))
-                    .disabled(model.busy || model.document.timeline.clips.isEmpty)
-                    .kitTooltip("Choose a file format and export the edited film. ⌘E").accessibilityLabel("Export")
             }
+            Section("Canvas size") {
+                ForEach(spec.sizeChoices, id: \.self) { edge in
+                    let title = spec.sizeLabel(edge, aspect: aspect)
+                    Button {
+                        guard edge != spec.longEdge else { return }
+                        model.checkpoint()
+                        model.document.export.longEdge = edge
+                    } label: {
+                        if edge == spec.longEdge { Label(title, systemImage: "checkmark") }
+                        else { Text(title) }
+                    }
+                }
+            }
+        } label: {
+            Text(spec.sizeLabel(spec.longEdge, aspect: aspect))
+                .font(.system(size: 13, weight: .medium).monospacedDigit())
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 12)
-        .background(PeloraTheme.card)
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.visible)
+        .fixedSize()
+        .padding(.horizontal, 12)
+        .frame(height: 32)
+        .background(PeloraTheme.paper, in: RoundedRectangle(cornerRadius: 7))
+        .labelStyle(.titleAndIcon)
+        .kitTooltip("Change canvas aspect ratio or resolution")
     }
 
     private var statusBar: some View {
@@ -119,7 +165,7 @@ struct RootView: View {
                 .accessibilityLabel("Recording shortcuts")
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 8)
+        .padding(.vertical, 5)
         .background(PeloraTheme.card)
     }
 

@@ -68,7 +68,7 @@ private struct MoveGrip: NSViewRepresentable {
 
 struct RecordingHUDView: View {
     var size: CGSize {
-        CGSize(width: 404 + (model.canShowCameraPreview ? 36 : 0) + (model.isRecordingMicrophone ? 36 : 0), height: 52)
+        CGSize(width: 358 + (model.canShowCameraPreview ? 36 : 0) + (model.isRecordingMicrophone ? 36 : 0), height: 52)
     }
     @Bindable var model: AppModel
     @State private var hovered: String?
@@ -99,13 +99,12 @@ struct RecordingHUDView: View {
             control("eye.slash", "Hide controls · Restore from the Pelora menu bar icon") { model.setRecordingBarVisible(false) }
             Spacer(minLength: 0)
             Button { Task { await model.finishRecording() } } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "stop.fill").font(.system(size: 10))
-                    Text("Finish").font(.system(size: 13, weight: .semibold))
-                }
-                .frame(width: 82, height: 34)
-                .background(Color(red: 0.84, green: 0.20, blue: 0.18), in: RoundedRectangle(cornerRadius: 10))
-            }.help("Finish and open this take")
+                Image(systemName: "stop.fill").font(.system(size: 13))
+                    .frame(width: 36, height: 34)
+                    .background(Color(red: 0.84, green: 0.20, blue: 0.18), in: RoundedRectangle(cornerRadius: 10))
+            }
+            .accessibilityLabel("Finish recording")
+            .kitTooltip("Finish recording and open this take")
         }
         .buttonStyle(.plain)
         .foregroundStyle(.white)

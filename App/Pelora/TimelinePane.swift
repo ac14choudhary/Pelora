@@ -9,7 +9,7 @@ struct TimelinePane: View {
     @State private var trimOrigin: (clip: Clip, total: Double)?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: compact ? 6 : 8) {
+        VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 Button(model.isPlaying ? "Pause" : "Play", systemImage: model.isPlaying ? "pause.fill" : "play.fill") {
                     model.togglePlayback()
@@ -17,6 +17,10 @@ struct TimelinePane: View {
                 .buttonStyle(PeloraButtonStyle(kind: .primary, size: .icon))
                 .disabled(model.busy || model.document.timeline.clips.isEmpty)
                 .kitTooltip(model.isPlaying ? "Pause (Space)" : "Play (Space)")
+
+                Button("Stop", systemImage: "stop.fill") { model.seek(to: 0) }
+                    .disabled(model.busy || (!model.isPlaying && model.playhead == 0))
+                    .kitTooltip("Stop playback and return to the beginning")
 
                 Rectangle().fill(PeloraTheme.line).frame(width: 1, height: 20)
                     .accessibilityHidden(true)
@@ -33,15 +37,17 @@ struct TimelinePane: View {
                     .disabled(!model.canAddZoom)
                     .kitTooltip(model.canAddZoom ? "Add zoom at playhead" : "Leave at least 0.1 seconds at the end of the clip to add a zoom.")
                 Spacer(minLength: 0)
-                if !compact {
-                    Text("Drag clip edges to trim").font(PeloraTheme.caption).foregroundStyle(PeloraTheme.mute).fixedSize()
-                }
-                Text(String(format: "%.2fs", model.playhead))
+                Text(String(format: "%.2f / %.2f s", model.playhead, model.document.timeline.outputDuration))
                     .fixedSize()
                     .font(PeloraTheme.mono)
                     .foregroundStyle(PeloraTheme.mute)
                     .accessibilityLabel("Playhead")
                     .accessibilityValue(String(format: "%.2f seconds", model.playhead))
+                Button(model.showsTimelineTracks ? "Hide tracks" : "Show tracks",
+                       systemImage: model.showsTimelineTracks ? "chevron.down" : "chevron.up") {
+                    model.showsTimelineTracks.toggle()
+                }
+                .kitTooltip(model.showsTimelineTracks ? "Hide timeline tracks" : "Show timeline tracks")
             }
             .labelStyle(.iconOnly)
             .buttonStyle(PeloraButtonStyle(kind: .quiet, size: .icon))
@@ -63,40 +69,48 @@ struct TimelinePane: View {
             }
             .padding(.horizontal, 16)
 
-            waveformLane
-                .contentShape(Rectangle())
-                .onTapGesture { model.inspector = .audio }
+            if model.showsTimelineTracks { tracks }
+        }
+        .padding(.bottom, compact ? 8 : 12)
+        .background(PeloraTheme.card)
+    }
 
-            lane(title: "Film", color: PeloraTheme.lagoon) {
-                ForEach(Array(model.document.timeline.clips.enumerated()), id: \.element.id) { index, clip in
-                    clipBlock(
-                        start: model.document.timeline.outputStart(ofClipAt: index),
-                        clip: clip,
-                        label: "\(index + 1) · \(model.document.take(id: clip.takeID)?.name ?? "Clip")"
-                    )
-                }
-                ForEach(model.document.resolvedFinish.flags, id: \.self) { flag in
-                    flagMark(flag)
-                }
-                playheadMark
+    @ViewBuilder private var tracks: some View {
+        waveformLane
+            .contentShape(Rectangle())
+            .onTapGesture { model.inspector = .audio }
+
+        lane(title: "Film", color: PeloraTheme.lagoon) {
+            ForEach(Array(model.document.timeline.clips.enumerated()), id: \.element.id) { index, clip in
+                clipBlock(
+                    start: model.document.timeline.outputStart(ofClipAt: index),
+                    clip: clip,
+                    label: "\(index + 1) · \(model.document.take(id: clip.takeID)?.name ?? "Clip")"
+                )
             }
-
-            lane(title: "Zooms", color: PeloraTheme.clay) {
-                ForEach(model.document.zooms) { zoom in
-                    ForEach(Array(model.document.timeline.outputSpans(takeID: zoom.takeID, sourceStart: zoom.sourceStart, sourceEnd: zoom.sourceEnd).enumerated()), id: \.offset) { _, span in
-                        block(
-                            start: span.start,
-                            duration: span.duration,
-                            label: String(format: "%.1f×", zoom.scale),
-                            selected: model.selectedZoomID == zoom.id,
-                            help: "Preview this zoom and edit its camera movement."
-                        ) { model.selectZoom(zoom.id, in: span) }
-                        .opacity(zoom.enabled && (!zoom.generated || model.document.zoomSettings.enabled) ? 1 : 0.42)
-                    }
-                }
-                playheadMark
+            ForEach(model.document.resolvedFinish.flags, id: \.self) { flag in
+                flagMark(flag)
             }
+            playheadMark
+        }
 
+        lane(title: "Zooms", color: PeloraTheme.clay) {
+            ForEach(model.document.zooms) { zoom in
+                ForEach(Array(model.document.timeline.outputSpans(takeID: zoom.takeID, sourceStart: zoom.sourceStart, sourceEnd: zoom.sourceEnd).enumerated()), id: \.offset) { _, span in
+                    block(
+                        start: span.start,
+                        duration: span.duration,
+                        label: String(format: "%.1f×", zoom.scale),
+                        selected: model.selectedZoomID == zoom.id,
+                        help: "Preview this zoom and edit its camera movement."
+                    ) { model.selectZoom(zoom.id, in: span) }
+                    .opacity(zoom.enabled && (!zoom.generated || model.document.zoomSettings.enabled) ? 1 : 0.42)
+                }
+            }
+            playheadMark
+        }
+
+        if !model.document.layouts.isEmpty {
             lane(title: "Layout", color: PeloraTheme.ink) {
                 ForEach(model.document.layouts) { layout in
                     block(
@@ -113,7 +127,8 @@ struct TimelinePane: View {
                 }
                 playheadMark
             }
-
+        }
+        if !model.document.captions.isEmpty {
             lane(title: "Words", color: PeloraTheme.ink) {
                 ForEach(model.document.captions) { cue in
                     ForEach(Array(model.document.timeline.outputSpans(takeID: cue.takeID, sourceStart: cue.sourceStart, sourceEnd: cue.sourceEnd).enumerated()), id: \.offset) { _, span in
@@ -132,7 +147,6 @@ struct TimelinePane: View {
                 playheadMark
             }
         }
-        .background(PeloraTheme.card)
     }
 
     private var waveformLane: some View {
@@ -284,6 +298,7 @@ struct TimelinePane: View {
                     .padding(.horizontal, min(8, width / 4))
                     .frame(width: width, height: 22, alignment: .leading)
                     .background(selected ? PeloraTheme.lagoon : PeloraTheme.lagoon.opacity(0.18))
+                    .background(PeloraTheme.paper)
                     .foregroundStyle(selected ? Color.white : PeloraTheme.ink)
                     .clipShape(RoundedRectangle(cornerRadius: PeloraTheme.radiusSmall, style: .continuous))
                     .frame(height: 28)

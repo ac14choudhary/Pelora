@@ -168,3 +168,27 @@ Ayush reported that his face was missing and his voice was inaudible when the ed
 The 556 × 600 pt setup keeps 24 pt side insets around the 508 pt input card. Its 14 pt inner padding leaves 480 pt. Each input row is 42 pt high. A 20 pt icon and 10 pt gap put the 13 pt labels 68 pt from the window edge, with a 12 pt status by each switch. Microphone access appears directly under its switch when required.
 
 The microphone meter occupies 32 × 34 pt beside the timer with a 4 pt gap. The bar stays 52 pt high and grows from 440 to 476 pt when the camera and mic are both present. The chart and the four level bars use simulated inputs. The Audio inspector uses 12 pt card insets and a 12 pt status label. The message uses one 15 pt line at 316 pt and three lines at 288 pt when no microphone track is present. The remaining controls shift down by 30 pt without obscuring the volume slider.
+
+## v12 · More room for the video
+
+Ayush found the spacing on both sides uneven, especially in the right inspector. He wanted familiar actions to use icons, a larger preview and new films to start at 1920 × 1080. The new layout is ready for review. The thumbnail width and the balance between named settings and icon buttons are still open for his feedback.
+
+[Before](before-v12.png) · [After](canvas-v12.png) · [Compact editor](compact-v12.png) · [Left sidebar](rail-v12.png) · [Right inspector](inspector-v12.png) · [Video with panels hidden](focus-v12.png) · [Recording controls](bar-v12.png)
+
+The native SwiftUI measurements below use points, rounded to the nearest point, from 2× captures. The same synthetic source, Meadow background, margin, aspect and playhead were used for the before and after comparisons. Preview dimensions include the background around the footage. The 1920 × 1080 export size stays independent of the window.
+
+| Editor and state | Clip sidebar | Inspector | Usable inspector width | Visible 16:9 preview |
+| --- | ---: | ---: | ---: | ---: |
+| 1260 × 760 before | 204 | 316 | 268 | 590 × 332 |
+| 1260 × 760 after | 120 | 288 | 256 | 818 × 460 |
+| 980 × 640 before | 184 | 288 | 240 | 419 × 236 |
+| 980 × 640 after | 108 | 272 | 240 | 566 × 318 |
+| 1260 × 760 with sidebars and tracks hidden | 0 | 0 | — | 1003 × 564 |
+
+At 1260 × 760 the preview has about 92% more area with both sidebars visible. Removing empty Layout and Words lanes and reducing the old 32 pt minimum preview inset to 16 pt freed height as well as width. The two lanes appear as soon as the film has camera layouts or captions. With the tracks collapsed, the editor keeps 36 pt playback buttons and a 24 pt seek target.
+
+The left sidebar and right toolbar share a 52 pt header. The clip list uses 12 pt insets and 96 × 54 pt thumbnails, or 84 × 47 pt in a compact window. Clip numbers and durations use 11 pt type on 14 pt lines. Clips with masks or privacy effects use a film symbol to keep the unfiltered image out of the sidebar. Reorder, record and import have 36 pt targets. The floating recorder uses a 36 × 34 pt stop control. Its 52 pt high bar measures 394 pt with the microphone indicator and no camera control.
+
+The inspector uses 16 pt side insets. At the compact width, dropping the nested card padding keeps the full 240 pt control width even though the panel is 16 pt narrower. Eight 32 pt high icons occupy a single row. The 44 pt disclosures use 14 pt semibold text. Controls are 12 pt apart with 16 pt below each group. A slider label takes 15 pt, followed by a 4 pt gap and a 24 pt target. That shorter gap keeps the label and value visually attached to their own slider.
+
+The checks covered all eight tabs, both sidebar toggles, seeking with tracks hidden, clip ordering, undo and redo, trimming, playback, zoom selection, background presets and the optional caption and layout lanes. The capture used synthetic video, muted playback and simulated input levels.

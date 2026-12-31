@@ -506,10 +506,7 @@ enum ExportService {
         CGImageDestinationSetProperties(destinationRef, gifProperties)
         let frameProperties = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: delay]] as CFDictionary
         let sampler = await exportSampler(document, projectDirectory)
-        let edgeCap: CGFloat = document.export.quality == .high ? 1080 : (document.export.quality == .draft ? 640 : 960)
-        let maxEdge = min(max(canvas.width, canvas.height), edgeCap)
-        let scale = maxEdge / max(max(canvas.width, canvas.height), 1)
-        let gifSize = CGSize(width: (canvas.width * scale).rounded(), height: (canvas.height * scale).rounded())
+        let gifSize = document.export.gifSize(for: canvas)
         var lastImage: CGImage?
         var wrote = 0
         for index in 0..<frameCount {
@@ -627,5 +624,14 @@ enum ExportService {
         }
         let file = try AVAudioFile(forWriting: url, settings: format.settings)
         try file.write(from: buffer)
+    }
+}
+
+extension ExportSpec {
+    func gifSize(for canvas: CGSize) -> CGSize {
+        let edgeCap: CGFloat = quality == .high ? 1080 : (quality == .draft ? 640 : 960)
+        let maxEdge = min(max(canvas.width, canvas.height), edgeCap)
+        let scale = maxEdge / max(max(canvas.width, canvas.height), 1)
+        return CGSize(width: (canvas.width * scale).rounded(), height: (canvas.height * scale).rounded())
     }
 }

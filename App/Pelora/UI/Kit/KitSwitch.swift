@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct KitSwitch: View {
+    @Environment(\.isEditorInspector) private var inspector
     var title: String
     @Binding var isOn: Bool
     @Environment(\.beforeInspectorEdit) private var beforeEdit
@@ -20,7 +21,7 @@ struct KitSwitch: View {
                     .fixedSize(horizontal: false, vertical: true)
                 Spacer(minLength: 8)
                 Capsule()
-                    .fill(isOn ? KitTokens.primary : KitTokens.input)
+                    .fill(isOn ? (inspector ? PeloraTheme.lagoon : KitTokens.primary) : KitTokens.input)
                     .frame(width: 36, height: 20)
                     .overlay(alignment: isOn ? .trailing : .leading) {
                         Circle()

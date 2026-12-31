@@ -22,29 +22,35 @@ enum InspectorTab: String, CaseIterable {
 struct InspectorPane: View {
     @Bindable var model: AppModel
 
+    @State private var hoveredTab: InspectorTab?
+
     var body: some View {
         VStack(spacing: 0) {
-            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 4), count: 4), spacing: 4) {
+            HStack(spacing: 2) {
                 ForEach(InspectorTab.allCases, id: \.self) { tab in
                     let active = model.inspector == tab
                     Button { model.inspector = tab } label: {
-                        VStack(spacing: 4) {
-                            Image(systemName: tab.icon).font(.system(size: 15, weight: .medium)).frame(height: 17)
-                            Text(tab.rawValue).font(.system(size: 11, weight: .medium)).lineLimit(1)
-                        }
-                        .frame(maxWidth: .infinity).frame(height: 46)
-                        .foregroundStyle(active ? Color.white : PeloraTheme.ink)
-                        .background(active ? PeloraTheme.lagoon : PeloraTheme.card, in: RoundedRectangle(cornerRadius: 8))
-                        .contentShape(Rectangle())
+                        Image(systemName: tab.icon)
+                            .font(.system(size: 15, weight: .medium))
+                            .frame(maxWidth: .infinity)
+                            .frame(height: 32)
+                            .foregroundStyle(active ? .white : PeloraTheme.mute)
+                            .background(active ? PeloraTheme.lagoon : (hoveredTab == tab ? PeloraTheme.hover : .clear),
+                                        in: RoundedRectangle(cornerRadius: 7))
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .onHover { hoveredTab = $0 ? tab : (hoveredTab == tab ? nil : hoveredTab) }
                     .accessibilityLabel(tab.rawValue)
                     .accessibilityAddTraits(active ? .isSelected : [])
+                    .kitTooltip(tab.rawValue)
                 }
-            }.padding(12)
-            Divider()
+            }
+            .padding(.horizontal, 9)
+            .frame(height: 52)
+            Divider().overlay(PeloraTheme.line)
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 0) {
                     switch model.inspector {
                     case .frame: framePanel
                     case .pointer: pointerPanel
@@ -55,15 +61,29 @@ struct InspectorPane: View {
                     case .captions: captionsPanel
                     case .privacy: privacyPanel
                     }
-                }.padding(12)
+                }
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
             }.id(model.inspector)
         }
-        .background(PeloraTheme.paper)
+        .foregroundStyle(PeloraTheme.ink)
+        .background(PeloraTheme.card)
+        .environment(\.isEditorInspector, true)
         .environment(\.beforeInspectorEdit, { model.checkpoint() })
     }
 
+    private var backgroundName: String {
+        switch model.document.style.background.kind {
+        case .motion: "Motion"
+        case .generated: "Gallery"
+        case .solid: "Solid"
+        case .gradient: "Gradient"
+        case .image: "Image"
+        }
+    }
+
     @ViewBuilder private var framePanel: some View {
-        PeloraSection(title: "Background") {
+        PeloraSection(title: "Background", detail: backgroundName) {
             backgroundPicker
             slider("Margin", value: Binding(
                 get: { model.document.style.padding * 100 },
@@ -90,41 +110,49 @@ struct InspectorPane: View {
             }
         }
         PeloraSection(title: "Frame") {
-            PeloraMenu(title: "Shape", selection: $model.document.style.aspect, options: AspectPreset.allCases.map { ($0, $0.label) })
+            HStack(spacing: 8) {
+                PeloraMenu(title: "Shape", selection: $model.document.style.aspect, options: AspectPreset.allCases.map { ($0, $0.label) })
+                Button("Match the take’s shape", systemImage: "aspectratio") {
+                    if let take = model.selectedClip.flatMap({ model.document.take(id: $0.takeID) }) ?? model.document.takes.last {
+                        model.checkpoint()
+                        model.document.style.aspect = AutoAspect.nearest(width: take.pixelWidth, height: take.pixelHeight)
+                    }
+                }
+                .labelStyle(.iconOnly)
+                .buttonStyle(PeloraButtonStyle(kind: .quiet, size: .icon))
+                .kitTooltip("Match the canvas to this take’s aspect ratio")
+            }
             slider("Corners", value: $model.document.style.cornerRadius, range: 0...0.08)
             slider("Inset", value: $model.document.style.inset, range: 0...0.06)
             PeloraToggle(title: "Device frame", isOn: finishBinding(\.deviceFrame))
-            Button("Match the take’s shape") {
-                if let take = model.selectedClip.flatMap({ model.document.take(id: $0.takeID) }) ?? model.document.takes.last {
-                    model.document.style.aspect = AutoAspect.nearest(width: take.pixelWidth, height: take.pixelHeight)
-                }
-            }
-            .buttonStyle(PeloraButtonStyle())
             PeloraToggle(title: "Safe-area guides", isOn: finishBinding(\.socialGuide))
         }
         PeloraSection(title: "Shadow") {
-            slider("Shadow", value: $model.document.style.shadow, range: 0...1)
-            slider("Shadow softness", value: finishBinding(\.shadowSoftness), range: 0.1...1)
-            slider("Shadow angle", value: finishBinding(\.shadowAngle), range: 0...360, format: "%.0f")
-            slider("Shadow distance", value: finishBinding(\.shadowDistance), range: 0...28, format: "%.0f")
+            slider("Opacity", value: $model.document.style.shadow, range: 0...1)
+            slider("Softness", value: finishBinding(\.shadowSoftness), range: 0.1...1)
+            slider("Angle", value: finishBinding(\.shadowAngle), range: 0...360, format: "%.0f")
+            slider("Distance", value: finishBinding(\.shadowDistance), range: 0...28, format: "%.0f")
         }
         PeloraSection(title: "Crop") {
-            slider("Crop left", value: cropBinding(\.x), range: 0...0.4)
-            slider("Crop top", value: cropBinding(\.y), range: 0...0.4)
-            slider("Crop width", value: cropBinding(\.width), range: 0.4...1)
-            slider("Crop height", value: cropBinding(\.height), range: 0.4...1)
+            slider("Left", value: cropBinding(\.x), range: 0...0.4)
+            slider("Top", value: cropBinding(\.y), range: 0...0.4)
+            slider("Width", value: cropBinding(\.width), range: 0.4...1)
+            slider("Height", value: cropBinding(\.height), range: 0.4...1)
         }
         PeloraSection(title: "Saved looks") {
-            Button("Import a look…") { model.importPresetFile() }
-                .buttonStyle(PeloraButtonStyle())
-            Button("Save this look") { model.savePreset(named: model.document.name) }
-                .buttonStyle(PeloraButtonStyle())
+            HStack(spacing: 8) {
+                Button("Import…") { model.importPresetFile() }
+                Button("Save this look") { model.savePreset(named: model.document.name) }
+            }
+            .buttonStyle(PeloraButtonStyle(size: .sm))
             ForEach(model.presets) { preset in
                 HStack(spacing: 8) {
                     Button("Use \(preset.name)") { model.applyPreset(preset) }
-                        .buttonStyle(PeloraButtonStyle())
-                    Button("Save file") { model.exportPresetFile(preset) }
-                        .buttonStyle(PeloraButtonStyle(kind: .quiet))
+                        .buttonStyle(PeloraButtonStyle(size: .sm))
+                    Button("Save file", systemImage: "square.and.arrow.up") { model.exportPresetFile(preset) }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(PeloraButtonStyle(kind: .quiet, size: .icon))
+                        .kitTooltip("Export this look to a file")
                 }
             }
         }
@@ -141,23 +169,22 @@ struct InspectorPane: View {
                 model.document.style.background.kind = kind
             }
         } label: {
-            VStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 13, weight: .medium)).frame(height: 15)
-                Text(title).font(.system(size: 11, weight: .medium)).lineLimit(1).minimumScaleFactor(0.9)
-            }
-            .frame(maxWidth: .infinity).frame(height: 42)
-            .foregroundStyle(active ? .white : PeloraTheme.ink)
-            .background(active ? PeloraTheme.lagoon : PeloraTheme.paper, in: RoundedRectangle(cornerRadius: 7))
-            .contentShape(Rectangle())
+            Image(systemName: icon)
+                .font(.system(size: 14, weight: .medium))
+                .frame(maxWidth: .infinity).frame(height: 32)
+                .foregroundStyle(active ? .white : PeloraTheme.ink)
+                .background(active ? PeloraTheme.lagoon : PeloraTheme.paper, in: RoundedRectangle(cornerRadius: 7))
+                .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .accessibilityLabel(title + " background")
+        .kitTooltip(title + " background")
         .accessibilityAddTraits(active ? .isSelected : [])
     }
 
     @ViewBuilder private var backgroundPicker: some View {
         let style = model.document.style.background
-        HStack(spacing: 2) {
+        HStack(spacing: 4) {
             backgroundType(.motion, "Motion", "waveform.path")
             backgroundType(.generated, "Gallery", "square.grid.2x2")
             backgroundType(.solid, "Solid", "square.fill")
@@ -200,7 +227,9 @@ struct InspectorPane: View {
                 .font(PeloraTheme.label)
             HStack(spacing: 8) {
                 PeloraField(placeholder: "#F5F0E6", text: $model.solidHex, label: "Hex color")
-                Button("Apply") { model.applySolidHex() }.buttonStyle(PeloraButtonStyle())
+                Button("Apply color", systemImage: "checkmark") { model.applySolidHex() }
+                    .labelStyle(.iconOnly).buttonStyle(PeloraButtonStyle(size: .icon))
+                    .kitTooltip("Apply this background color")
             }
             .onChange(of: style.solid, initial: true) { _, color in
                 model.solidHex = HexColor.string(color)
@@ -218,7 +247,7 @@ struct InspectorPane: View {
                     Image(decorative: image, scale: 1).resizable().scaledToFill()
                 }.clipShape(RoundedRectangle(cornerRadius: 8))
             }
-            Button("Choose image…") { model.chooseBackgroundImage() }.buttonStyle(PeloraButtonStyle())
+            Button("Choose image…") { model.chooseBackgroundImage() }.buttonStyle(PeloraButtonStyle(size: .sm))
         }
     }
 
@@ -289,26 +318,29 @@ struct InspectorPane: View {
             HStack(spacing: 8) {
                 PeloraField(placeholder: "#FEFDFB", text: $model.cursorFillHex, label: "Pointer color")
                 Button("Fill") { model.applyCursorFillHex() }
-                    .buttonStyle(PeloraButtonStyle())
+                    .buttonStyle(PeloraButtonStyle(size: .sm))
+                    .frame(width: 88)
             }
             HStack(spacing: 8) {
                 PeloraField(placeholder: "#1A1714", text: $model.cursorOutlineHex, label: "Outline color")
                 Button("Outline") { model.applyCursorOutlineHex() }
-                    .buttonStyle(PeloraButtonStyle())
+                    .buttonStyle(PeloraButtonStyle(size: .sm))
+                    .frame(width: 88)
             }
             PeloraToggle(title: "Pointer shadow", isOn: finishBinding(\.cursorShadow))
             slider("Shadow strength", value: finishBinding(\.cursorShadowStrength), range: 0...1)
         }
         PeloraSection(title: "Clicks") {
-            PeloraToggle(title: "Click mark", isOn: $model.document.cursorStyle.clickHighlight)
+            PeloraToggle(title: "Show clicks", isOn: $model.document.cursorStyle.clickHighlight)
             PeloraToggle(title: "Press on click", isOn: finishBinding(\.cursorPress))
-            PeloraMenu(title: "Click mark", selection: finishBinding(\.clickMark), options: ClickMark.allCases.map { ($0, $0.label) })
+            PeloraMenu(title: "Effect", selection: finishBinding(\.clickMark), options: ClickMark.allCases.map { ($0, $0.label) })
             slider("Click size", value: finishBinding(\.clickScale), range: 0.6...2.2)
             slider("Click duration", value: $model.document.cursorStyle.clickDuration, range: 0.16...1.2, format: "%.2fs")
             HStack(spacing: 8) {
                 PeloraField(placeholder: "#C46A3A", text: $model.clickHex, label: "Click color")
                 Button("Click color") { model.applyClickHex() }
-                    .buttonStyle(PeloraButtonStyle())
+                    .buttonStyle(PeloraButtonStyle(size: .sm))
+                    .frame(width: 88)
             }
             PeloraToggle(title: "Click sounds", isOn: finishBinding(\.clickSounds))
         }
@@ -360,11 +392,13 @@ struct InspectorPane: View {
             )
             slider("Camera size", value: $model.document.style.webcam.size, range: 0.12...0.4)
             PeloraToggle(title: "Mirror", isOn: $model.document.style.webcam.mirrored)
-            PeloraToggle(title: "Shrink camera while zoomed", isOn: $model.document.style.webcam.shrinkWhileZoomed)
+            PeloraToggle(title: "Shrink while zoomed", isOn: $model.document.style.webcam.shrinkWhileZoomed)
         }
         PeloraSection(title: "Layout") {
             PeloraMenu(title: "Camera stage", selection: finishBinding(\.cameraStage), options: CameraStage.allCases.map { ($0, $0.label) })
-            PeloraMenu(title: "Split", selection: finishBinding(\.splitAxis), options: SplitAxis.allCases.map { ($0, $0.label) })
+            if model.finish.cameraStage == .split {
+                PeloraMenu(title: "Split", selection: finishBinding(\.splitAxis), options: SplitAxis.allCases.map { ($0, $0.label) })
+            }
             Button("Add layout at playhead") {
                 model.checkpoint()
                 let layout = LayoutSegment(
@@ -377,25 +411,29 @@ struct InspectorPane: View {
                 model.document.layouts.append(layout)
                 model.selectedLayoutID = layout.id
             }
-            .buttonStyle(PeloraButtonStyle())
+            .buttonStyle(PeloraButtonStyle(size: .sm))
             .disabled(model.playhead >= model.document.timeline.outputDuration)
             if let layout = model.document.layouts.first(where: { $0.id == model.selectedLayoutID }) {
                 slider("Layout starts", value: layoutBinding(layout.id, \.outputStart), range: 0...max(model.document.timeline.outputDuration, 0.1))
                 slider("Layout ends", value: layoutBinding(layout.id, \.outputEnd), range: 0.1...max(model.document.timeline.outputDuration, 0.2))
                 PeloraMenu(title: "Layout stage", selection: layoutStageBinding(layout.id), options: CameraStage.allCases.map { ($0, $0.label) })
-                PeloraMenu(title: "Layout split", selection: layoutAxisBinding(layout.id), options: SplitAxis.allCases.map { ($0, $0.label) })
+                if (layout.stage ?? model.finish.cameraStage) == .split {
+                    PeloraMenu(title: "Layout split", selection: layoutAxisBinding(layout.id), options: SplitAxis.allCases.map { ($0, $0.label) })
+                }
             }
             ForEach(model.document.layouts) { layout in
                 HStack {
                     Text(String(format: "Layout %.1f–%.1fs", layout.outputStart, layout.outputEnd))
                         .font(PeloraTheme.label)
                     Spacer()
-                    Button("Remove") {
+                    Button("Remove layout", systemImage: "trash") {
                         model.checkpoint()
                         model.document.layouts.removeAll { $0.id == layout.id }
                         if model.selectedLayoutID == layout.id { model.selectedLayoutID = nil }
                     }
-                    .buttonStyle(PeloraButtonStyle(kind: .quiet))
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(PeloraButtonStyle(kind: .quiet, size: .icon))
+                    .kitTooltip("Remove this camera layout")
                 }
             }
         }
@@ -404,25 +442,26 @@ struct InspectorPane: View {
             slider("Look strength", value: finishBinding(\.cameraLookStrength), range: 0...1)
             slider("Sharpen", value: finishBinding(\.cameraSharpen), range: 0...1)
             slider("Camera delay", value: finishBinding(\.cameraDelay), range: -0.2...0.4)
-            PeloraToggle(title: "Cut out the camera background", isOn: finishBinding(\.cameraCutout))
+            PeloraToggle(title: "Remove background", isOn: finishBinding(\.cameraCutout))
         }
 
     }
 
     @ViewBuilder private var clipPanel: some View {
-        PeloraSection(title: "Clip") {
+        PeloraSection(title: model.selectedClipIndex.map { "Clip \($0 + 1)" } ?? "Clip",
+                      detail: model.selectedClip.flatMap { model.document.take(id: $0.takeID)?.name }) {
             if let clip = model.selectedClip, let take = model.document.take(id: clip.takeID) {
                 slider("Speed", value: speedBinding(clip), range: 0.5...4, format: "%.2g×")
                 slider("Volume", value: volumeBinding(clip), range: 0...1)
                 slider("Trim start", value: trimStartBinding(clip, take: take), range: 0...max(clip.sourceEnd - 0.05, 0.001), format: "%.2f s")
                 slider("Trim end", value: trimEndBinding(clip, take: take), range: (clip.sourceStart + 0.05)...max(take.duration, clip.sourceStart + 0.051), format: "%.2f s")
                 if take.cursor.hasPointerTrack {
-                    PeloraToggle(title: "Hide pointer on this clip", isOn: hideCursorBinding(clip))
-                    PeloraToggle(title: "Smooth pointer on this clip", isOn: smoothBinding(clip))
+                    PeloraToggle(title: "Hide pointer", isOn: hideCursorBinding(clip))
+                    PeloraToggle(title: "Smooth pointer", isOn: smoothBinding(clip))
                 }
                 if take.cursor.keys.contains(where: \.isTyping) {
                     Button("Speed up typing") { model.speedUpTyping() }
-                        .buttonStyle(PeloraButtonStyle())
+                        .buttonStyle(PeloraButtonStyle(size: .sm))
                 }
             } else {
                 Text("Select a take on the left.")
@@ -433,24 +472,28 @@ struct InspectorPane: View {
         PeloraSection(title: "Quick edits") {
             if model.document.captions.isEmpty {
                 Button("Open captions") { model.inspector = .captions }
-                    .buttonStyle(PeloraButtonStyle())
+                    .buttonStyle(PeloraButtonStyle(size: .sm))
                     .help("Generate captions before cutting pauses or filler lines.")
             } else {
                 Button("Shorten long pauses") { model.shortenPauses() }
-                    .buttonStyle(PeloraButtonStyle())
+                    .buttonStyle(PeloraButtonStyle(size: .sm))
                 Button("Cut filler lines") { model.removeFillerLines() }
-                    .buttonStyle(PeloraButtonStyle())
+                    .buttonStyle(PeloraButtonStyle(size: .sm))
             }
         }
         PeloraSection(title: "Annotations") {
-            Button("Add arrow") { model.addAnnotation(kind: .arrow) }
-                .buttonStyle(PeloraButtonStyle())
-            Button("Add label") { model.addAnnotation(kind: .label) }
-                .buttonStyle(PeloraButtonStyle())
-            Button("Highlight this frame") { model.addHighlight() }
-                .buttonStyle(PeloraButtonStyle())
-            Button("Copy this frame") { model.copyCurrentFrame() }
-                .buttonStyle(PeloraButtonStyle())
+            HStack(spacing: 8) {
+                Button("Add arrow", systemImage: "arrow.up.right") { model.addAnnotation(kind: .arrow) }
+                    .kitTooltip("Add an arrow at the playhead")
+                Button("Add label", systemImage: "textformat") { model.addAnnotation(kind: .label) }
+                    .kitTooltip("Add a text label at the playhead")
+                Button("Highlight this frame", systemImage: "highlighter") { model.addHighlight() }
+                    .kitTooltip("Highlight this frame")
+                Button("Copy this frame", systemImage: "doc.on.doc") { model.copyCurrentFrame() }
+                    .kitTooltip("Copy this frame (⇧⌘C)")
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(PeloraButtonStyle(size: .icon))
         }
     }
 
@@ -472,13 +515,20 @@ struct InspectorPane: View {
                     slider("Focus X", value: focusBinding(zoom.id, \.x), range: 0...100, format: "%.0f%%")
                     slider("Focus Y", value: focusBinding(zoom.id, \.y), range: 0...100, format: "%.0f%%")
                 }
-                Button("Zoom list") { model.selectedZoomID = nil }
-                    .buttonStyle(PeloraButtonStyle())
-                Button("Remove zoom") {
-                    model.checkpoint()
-                    model.document.zooms.removeAll { $0.id == zoom.id }
-                    model.selectedZoomID = nil
-                }.buttonStyle(PeloraButtonStyle())
+                HStack {
+                    Button("Zoom list", systemImage: "list.bullet") { model.selectedZoomID = nil }
+                        .buttonStyle(PeloraButtonStyle(size: .sm))
+                        .kitTooltip("Show all zooms in this clip")
+                    Spacer()
+                    Button("Remove zoom", systemImage: "trash") {
+                        model.checkpoint()
+                        model.document.zooms.removeAll { $0.id == zoom.id }
+                        model.selectedZoomID = nil
+                    }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(PeloraButtonStyle(kind: .quiet, size: .icon))
+                    .kitTooltip("Remove this zoom")
+                }
             }
         }
         if model.selectedZoomID == nil, let clip = model.selectedClip {
@@ -556,7 +606,7 @@ struct InspectorPane: View {
                             model.checkpoint()
                             model.document.regenerateZooms(for: take.id)
                             model.selectedZoomID = nil
-                        }.buttonStyle(PeloraButtonStyle())
+                        }.buttonStyle(PeloraButtonStyle(size: .sm))
                             .help("Recalculate this take from clicks and typing. Keeps manual zooms.")
                     }
                 }
@@ -599,11 +649,11 @@ struct InspectorPane: View {
                 .disabled(!model.document.takes.contains { $0.microphoneFile != nil })
             PeloraToggle(title: "Click sounds", isOn: finishBinding(\.clickSounds))
             Button("Extract raw tracks") { model.extractRawTracks() }
-                .buttonStyle(PeloraButtonStyle())
+                .buttonStyle(PeloraButtonStyle(size: .sm))
         }
         PeloraSection(title: "Music") {
             Button("Add music…") { model.chooseMusic() }
-                .buttonStyle(PeloraButtonStyle())
+                .buttonStyle(PeloraButtonStyle(size: .sm))
             if model.finish.musicFile != nil {
                 slider("Music", value: finishBinding(\.musicVolume), range: 0...0.6)
             }
@@ -615,17 +665,18 @@ struct InspectorPane: View {
             Button("Generate captions") {
                 Task { await model.generateCaptions() }
             }
-            .buttonStyle(PeloraButtonStyle())
+            .buttonStyle(PeloraButtonStyle(size: .sm))
             PeloraToggle(title: "Show captions", isOn: $model.document.style.showCaptions)
             slider("Caption size", value: finishBinding(\.captionScale), range: 0.7...1.6)
             PeloraToggle(title: "Captions at the top", isOn: finishBinding(\.captionAtTop))
             HStack(spacing: 8) {
                 PeloraField(placeholder: "#F5F0E6", text: $model.captionHex, label: "Caption color")
-                Button("Apply") { model.applyCaptionHex() }.help("Apply caption color")
-                    .buttonStyle(PeloraButtonStyle())
+                Button("Apply caption color", systemImage: "checkmark") { model.applyCaptionHex() }
+                    .labelStyle(.iconOnly).buttonStyle(PeloraButtonStyle(size: .icon))
+                    .kitTooltip("Apply this caption color")
             }
             Button("Save captions…") { model.exportCaptions() }
-                .buttonStyle(PeloraButtonStyle())
+                .buttonStyle(PeloraButtonStyle(size: .sm))
                 .disabled(model.document.captions.isEmpty)
                 .help("Generate captions first, then save them as a subtitle file.")
         }
@@ -634,8 +685,10 @@ struct InspectorPane: View {
                 ForEach(model.document.captions) { cue in
                     HStack(spacing: 8) {
                         PeloraField(placeholder: "Caption", text: captionBinding(cue.id), label: "Caption")
-                        Button("Cut") { model.deleteCaptionAndCut(cue) }
-                            .buttonStyle(PeloraButtonStyle(kind: .quiet))
+                        Button("Cut caption and video", systemImage: "scissors") { model.deleteCaptionAndCut(cue) }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(PeloraButtonStyle(kind: .quiet, size: .icon))
+                            .kitTooltip("Cut this caption and its video from the timeline")
                     }
                 }
             }
@@ -656,21 +709,21 @@ struct InspectorPane: View {
     @ViewBuilder private var privacyPanel: some View {
         PeloraSection(title: "Sensitive text") {
             PeloraToggle(title: "Hide sensitive text", isOn: finishBinding(\.hideSensitive))
-            Button("Find and cover sensitive text") { model.hideSensitiveOnTake() }
-                .buttonStyle(PeloraButtonStyle())
+            Button("Find and cover text") { model.hideSensitiveOnTake() }
+                .buttonStyle(PeloraButtonStyle(size: .sm))
             Button("Scan current frame") {
                 model.scanCurrentFrameForSecrets()
             }
-            .buttonStyle(PeloraButtonStyle())
+            .buttonStyle(PeloraButtonStyle(size: .sm))
         }
         PeloraSection(title: "Faces") {
             PeloraToggle(title: "Blur faces on this take", isOn: faceBlurBinding)
             Button("Find faces on this take") { model.coverFacesOnTake() }
-                .buttonStyle(PeloraButtonStyle())
+                .buttonStyle(PeloraButtonStyle(size: .sm))
         }
         PeloraSection(title: "Manual covers") {
             Button("Add a manual cover") { model.addManualMask() }
-                .buttonStyle(PeloraButtonStyle())
+                .buttonStyle(PeloraButtonStyle(size: .sm))
             if let mask = model.document.masks.last(where: { $0.label == "manual" && $0.takeID == model.selectedClip?.takeID }) {
                 slider("Cover left", value: maskBinding(mask.id, \.x), range: 0...0.9)
                 slider("Cover top", value: maskBinding(mask.id, \.y), range: 0...0.9)

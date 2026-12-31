@@ -130,6 +130,16 @@ struct PeloraHarness {
         }
 
         var extras = try await extraChecks(document: reloaded, project: project, root: root)
+        var fresh = ProjectDocument()
+        fresh.appendRecording(take)
+        fresh.timeline.clips[0].sourceEnd = 0.4
+        let defaultFile = root.appendingPathComponent("new-film.mp4")
+        try await ExportService.export(document: fresh, projectDirectory: project, to: defaultFile) { _ in }
+        let track = try await AVURLAsset(url: defaultFile).loadTracks(withMediaType: .video).first
+        let size = try await track?.load(.naturalSize)
+        extras.append(["feature": "New film renders the Full HD size shown in the editor",
+                       "ok": size == CGSize(width: 1920, height: 1080) &&
+                             fresh.export.sizeLabel(fresh.export.longEdge, aspect: fresh.style.aspect) == "1920 × 1080"])
         extras.append(contentsOf: try await backgroundChecks(document: reloaded, project: project, root: root))
         extras.append(contentsOf: await previewChecks(document: reloaded, project: project))
         extras.append(contentsOf: await cameraPreviewChecks())
@@ -1041,7 +1051,12 @@ struct PeloraHarness {
             results.append(["feature": name, "ok": pass])
         }
         let first = document.timeline.clips[0].id
+        editor.showsInspector = false
         editor.selectClip(first)
+        check("Choosing a clip restores its inspector", editor.showsInspector && editor.inspector == .clip)
+        editor.showsInspector = false
+        editor.selectClip(first)
+        check("Reselecting a clip restores its hidden inspector", editor.showsInspector)
         check("Single clip has no move or split at zero", !editor.canMoveClip(by: -1) && !editor.canMoveClip(by: 1) && !editor.canSplit)
         editor.moveSelectedClip(by: 1)
         editor.splitAtPlayhead()

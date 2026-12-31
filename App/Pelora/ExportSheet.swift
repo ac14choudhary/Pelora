@@ -21,9 +21,11 @@ struct ExportSheet: View {
                 ]
             )
             PeloraMenu(
-                title: "Size",
+                title: "Canvas size",
                 selection: $model.document.export.longEdge,
-                options: sizeChoices.map { ($0, "\($0)") }
+                options: model.document.export.sizeChoices.map {
+                    ($0, model.document.export.sizeLabel($0, aspect: model.document.style.aspect))
+                }
             )
             PeloraMenu(
                 title: "Frames",
@@ -39,6 +41,13 @@ struct ExportSheet: View {
                     (.high, "High")
                 ]
             )
+            if model.document.export.format == .gif {
+                let spec = model.document.export
+                let canvas = spec.canvas(aspect: model.document.style.aspect)
+                let size = spec.gifSize(for: CGSize(width: canvas.width, height: canvas.height))
+                Text("GIF output at this quality is \(Int(size.width)) × \(Int(size.height)).")
+                    .font(PeloraTheme.label).foregroundStyle(PeloraTheme.mute)
+            }
             if model.document.export.format == .prores {
                 PeloraMenu(
                     title: "ProRes",
@@ -91,16 +100,6 @@ struct ExportSheet: View {
         )
     }
 
-    private var sizeChoices: [Int] {
-        var choices = [640, 1280, 1920, 3840]
-        let current = model.document.export.longEdge
-        if !choices.contains(current) {
-            choices.append(current)
-            choices.sort()
-        }
-        return choices
-    }
-
     private var frameChoices: [Int] {
         var choices = [24, 30, 60]
         let current = model.document.export.fps
@@ -118,5 +117,22 @@ struct ExportSheet: View {
         )
         let megabytes = Double(bytes) / 1_000_000
         return String(format: "About %.1f MB for this film.", megabytes)
+    }
+}
+
+extension ExportSpec {
+    var sizeChoices: [Int] {
+        var choices = [640, 1280, 1920, 3840]
+        let current = longEdge
+        if !choices.contains(current) {
+            choices.append(current)
+            choices.sort()
+        }
+        return choices
+    }
+
+    func sizeLabel(_ edge: Int, aspect: AspectPreset) -> String {
+        let size = CanvasMath.size(aspect: aspect, longEdge: edge)
+        return "\(size.width) × \(size.height)"
     }
 }

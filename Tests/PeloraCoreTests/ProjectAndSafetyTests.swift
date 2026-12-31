@@ -44,6 +44,34 @@ final class ProjectAndSafetyTests: XCTestCase {
         XCTAssertFalse(RedactionScanner.redacted(text).contains("ayush@example.com"))
     }
 
+    func testNewFilmKeepsFullHDWithPortraitLookAndNonWideSources() {
+        let look = LookPreset(name: "Phone", style: StageStyle(aspect: .vertical, padding: 0.18),
+                              cursorStyle: CursorStyle(), finish: .standard,
+                              export: ExportSpec(format: .mov, longEdge: 3840, fps: 30))
+        for legacy in [false, true] {
+            var document = ProjectDocument()
+            document.applyLastLook(look, legacy: legacy)
+            XCTAssertEqual(document.style.padding, 0.18)
+            XCTAssertEqual(document.export.format, .mov)
+            XCTAssertEqual(document.export.fps, 30)
+            document.appendRecording(Take(name: "Device", duration: 2, pixelWidth: 1080, pixelHeight: 1920, screenFile: "phone.mov"))
+            document.appendTake(Take(name: "Import", duration: 2, pixelWidth: 800, pixelHeight: 800, screenFile: "square.mov"))
+            let size = document.export.canvas(aspect: document.style.aspect)
+            XCTAssertEqual(size.width, 1920)
+            XCTAssertEqual(size.height, 1080)
+        }
+    }
+
+    func testSavedCanvasSurvivesRecordingAndImport() throws {
+        var film = ProjectDocument(style: StageStyle(aspect: .square), export: ExportSpec(longEdge: 1280))
+        film.appendRecording(Take(name: "Original", duration: 2, pixelWidth: 720, pixelHeight: 720, screenFile: "one.mov"))
+        var opened = try ProjectDocument.decode(ProjectDocument.encode(film))
+        opened.appendRecording(Take(name: "New take", duration: 1, pixelWidth: 1920, pixelHeight: 1080, screenFile: "two.mov"))
+        opened.appendTake(Take(name: "Import", duration: 1, pixelWidth: 720, pixelHeight: 1280, screenFile: "phone.mov"))
+        XCTAssertEqual(opened.style.aspect, .square)
+        XCTAssertEqual(opened.export.longEdge, 1280)
+    }
+
     func testCanvasSizesAreEven() {
         for aspect in AspectPreset.allCases {
             let size = CanvasMath.size(aspect: aspect, longEdge: 1920)

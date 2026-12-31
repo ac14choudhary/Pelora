@@ -13,6 +13,7 @@ struct KitButtonChrome: View {
     var configuration: ButtonStyleConfiguration
     var variant: KitButtonVariant
     var size: KitButtonSize
+    @Environment(\.isEditorInspector) private var inspector
     @Environment(\.isEnabled) private var isEnabled
     @State private var hovering = false
 
@@ -20,7 +21,9 @@ struct KitButtonChrome: View {
         configuration.label
             .font(.system(size: size.fontSize, weight: .medium))
             .padding(.horizontal, size.horizontalPadding)
-            .frame(minWidth: size == .icon ? size.height : nil, minHeight: size.height)
+            .frame(minWidth: size == .icon ? size.height : nil,
+                   maxWidth: inspector && size == .sm && variant == .outline ? .infinity : nil,
+                   minHeight: size.height)
             .contentShape(Rectangle())
             .foregroundStyle(foreground)
             .background(background)

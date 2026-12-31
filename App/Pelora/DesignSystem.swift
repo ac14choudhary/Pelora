@@ -102,48 +102,55 @@ struct PeloraSegmented<Value: Hashable>: View {
     }
 }
 
+extension EnvironmentValues {
+    @Entry var isEditorInspector = false
+}
+
+/// Shared by all inspector tabs. The disclosure and its controls have one left edge.
 struct PeloraSection<Content: View>: View {
     var title: String
+    var detail: String? = nil
     @State private var open = true
     @State private var hovering = false
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Button {
-                open.toggle()
-            } label: {
-                HStack {
+        VStack(alignment: .leading, spacing: 0) {
+            Button { open.toggle() } label: {
+                HStack(spacing: 8) {
                     Text(title)
-                        .font(PeloraTheme.section)
-                        .foregroundStyle(PeloraTheme.mute)
-                    Spacer()
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(PeloraTheme.ink)
+                    Spacer(minLength: 0)
+                    if let detail {
+                        Text(detail).font(PeloraTheme.label).foregroundStyle(PeloraTheme.mute)
+                            .lineLimit(1).truncationMode(.middle)
+                    }
                     Image(systemName: open ? "chevron.up" : "chevron.down")
-                        .font(PeloraTheme.caption)
+                        .font(.system(size: 10, weight: .semibold))
                         .foregroundStyle(PeloraTheme.mute)
+                        .frame(width: 16)
                 }
-                .padding(.vertical, 4)
-                .padding(.horizontal, 4)
-                .background(hovering ? PeloraTheme.hover : Color.clear)
-                .clipShape(RoundedRectangle(cornerRadius: PeloraTheme.radiusSmall, style: .continuous))
+                .frame(height: 44)
                 .contentShape(Rectangle())
+                .background {
+                    if hovering {
+                        RoundedRectangle(cornerRadius: 6).fill(PeloraTheme.hover)
+                            .padding(.horizontal, -6).padding(.vertical, 5)
+                    }
+                }
             }
             .buttonStyle(.plain)
             .onHover { hovering = $0 }
             .accessibilityLabel("\(title) section")
             .accessibilityValue(open ? "Expanded" : "Collapsed")
             if open {
-                content
+                VStack(alignment: .leading, spacing: 12) { content }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.bottom, 16)
             }
+            Divider().overlay(PeloraTheme.line)
         }
-        .padding(12)
-        .background(KitTokens.card)
-        .clipShape(RoundedRectangle(cornerRadius: KitTokens.radiusXl, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: KitTokens.radiusXl, style: .continuous)
-                .stroke(KitTokens.border, lineWidth: KitTokens.hairline)
-        )
-        .shadow(color: Color.black.opacity(0.04), radius: 2, y: 1)
     }
 }
 

@@ -53,6 +53,27 @@ public struct ProjectDocument: Equatable, Sendable, Codable {
         takes.first { $0.id == id }
     }
 
+    /// Restore the previous appearance at launch without inheriting the other film's dimensions.
+    /// Explicitly choosing a saved look in the editor still applies its full settings.
+    public mutating func applyLastLook(_ preset: LookPreset, legacy: Bool = false) {
+        guard takes.isEmpty else { return }
+        let aspect = style.aspect
+        let longEdge = export.longEdge
+        style = preset.style
+        style.aspect = aspect
+        style.webcam.visible = true
+        // Local images belong to their project. Retire the old low-margin Linen setup too.
+        if style.background.kind == .image ||
+            (legacy && style.background.kind == .generated && style.background.generatedID == "linen" && style.padding <= 0.08) {
+            style.background = BackgroundStyle()
+            style.padding = StageStyle().padding
+        }
+        cursorStyle = preset.cursorStyle
+        finish = preset.finish
+        export = preset.export
+        export.longEdge = longEdge
+    }
+
     /// Camera capture is an explicit choice for this take. A previous film's
     /// hidden webcam or the floating monitor's visibility must not override it.
     public mutating func appendRecording(_ take: Take) {

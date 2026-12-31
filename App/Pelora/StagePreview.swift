@@ -16,7 +16,7 @@ struct StagePreview: View {
                     }
             }
         }
-        .padding(24)
+        .padding(16)
         .onDisappear { previewState.submit(nil) }
     }
 
@@ -24,7 +24,6 @@ struct StagePreview: View {
     private func preview(in size: CGSize) -> some View {
         let canvas = fittedCanvas(in: size)
         ZStack {
-            background
             if let image = previewState.image {
                 Image(decorative: image, scale: 1)
                     .resizable()
@@ -53,22 +52,10 @@ struct StagePreview: View {
         }
     }
 
-    private var background: some View {
-        LinearGradient(
-            colors: [
-                Color(red: 0.93, green: 0.90, blue: 0.84),
-                Color(red: 0.78, green: 0.86, blue: 0.84)
-            ],
-            startPoint: .topLeading,
-            endPoint: .bottomTrailing
-        )
-        .opacity(0.0)
-    }
-
     private func fittedCanvas(in size: CGSize) -> CGSize {
         let ratio = model.document.style.aspect.ratio
-        let maxWidth = size.width - 16
-        let maxHeight = size.height - 16
+        let maxWidth = size.width
+        let maxHeight = size.height
         if maxWidth / maxHeight > ratio {
             return CGSize(width: maxHeight * ratio, height: maxHeight)
         }
