@@ -240,3 +240,19 @@ Ayush said the tools at the top right were hard to identify and asked for toolti
 All dimensions are macOS points from 2× SwiftUI captures of synthetic films. The guides measure layout boxes. The dotted line marks the shared text inset 12 pt inside the tooltip. Both examples have a 6 pt gap below the control and 9 pt vertical padding. The 12 pt semibold heading and 12 pt regular explanation use 15 pt lines separated by 4 pt. Two lines of explanation give a total height of 67 pt. The inspector buttons measure 30 × 32 pt in the compact window and 32 × 32 pt in the wide one. The 2 pt gaps keep eight buttons in the row.
 
 The original toolbar and stage sizes stay fixed. A 240 ms hover delay avoids showing every tip when moving across the row. The bubble shifts left near the window edge, takes no clicks and closes on exit, click, key press, scrolling or loss of window focus. Offscreen tests checked both sizes, the rightmost tab, cancelled hovers, disabled Undo and Export, and clicking through to all eight tabs.
+
+## v16 · Paused screen detail
+
+Ayush reported that screen recordings looked blurry even when paused. The [same paused frame before and after](preview-quality-v16.png) uses a synthetic 3840 × 2160 recording at 0.125 seconds. Both crops show 600 × 364 pixels at their original scale. Open the image at 100% and compare the small labels, row dividers and navigation text. The remaining review is legibility in Ayush’s own recordings.
+
+The [measured 1260 × 760 pt editor](preview-v16.png) keeps the same controls and usable area. The center column is 850 pt wide, with 16 pt side insets. The preview and Play button share the 137 pt left edge. Inside the 818 × 460 pt preview, the film’s 12% margin leaves about 350 pt of screen height. Guides measure layout boxes rounded to points. The 12 pt inspector labels use 15 pt lines. The inset around the editor stays independent of the margin inside the film.
+
+| Stage size in points | Display scale | Previous paused pixels | Updated paused pixels |
+| --- | ---: | ---: | ---: |
+| 818 × 460 | 1× | 1280 × 720 | 818 × 460 |
+| 818 × 460 | 2× | 1280 × 720 | 1636 × 920 |
+| 1280 × 720 | 2× | 1280 × 720 | 2560 × 1440 |
+
+The 2× window previously enlarged a 720p image and could place the sampled recording between pixels. Pelora now samples the visible source region at the fitted pixel size and aligns it once. Overlays use film coordinates so changing the preview resolution keeps their placement stable. Paused previews have a 3840 × 2160 pixel budget. Playback starts with a 1920 × 1080 pixel budget and can step down and recover as render time changes. The same pixel counts apply to portrait and square projects. These limits leave the export settings alone.
+
+The synthetic checks cover display changes at a fixed playhead, one-pixel lines with a fractional margin, crop orientation, 60 fps timestamps, motion backgrounds, camera layouts and all four ProRes profiles. No personal footage was used.

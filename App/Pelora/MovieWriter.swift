@@ -20,9 +20,26 @@ final class MovieWriter: @unchecked Sendable {
     private var wroteVideo = false
     let outputURL: URL
 
+    // Preserve fractional frame times. Truncating seconds to 600 ticks per
+    // second made frames like 22/60 arrive a full tick early.
+    private static let videoTimeScale: CMTimeScale = 60_000
+    private static func timestamp(_ seconds: Double) -> CMTime {
+        let ticks = (max(0, seconds) * Double(videoTimeScale)).rounded()
+        return CMTime(value: Int64(ticks), timescale: videoTimeScale)
+    }
+
+    /// Keep the existing 30 fps camera budget. At 60 fps a dense desktop
+    /// needs more bits for scrolling text. Limit the increase on large displays.
+    static func targetBitRate(width: Int, height: Int, fps: Int) -> Int {
+        let base = width * height * 6
+        let extraFrames = min(30, max(0, fps - 30))
+        let extra = min(base, 16_000_000) * extraFrames / 30
+        return min(max(base, 2_000_000) + extra, 100_000_000)
+    }
+
     init(url: URL, width: Int, height: Int, fps: Int, includeAudio: Bool) throws {
         outputURL = url
-        _ = fps
+        let frameRate = max(1, fps)
         try? FileManager.default.removeItem(at: url)
         writer = try AVAssetWriter(outputURL: url, fileType: .mov)
         // Fragments keep a playable file if the take is interrupted.
@@ -33,15 +50,20 @@ final class MovieWriter: @unchecked Sendable {
             AVVideoWidthKey: width,
             AVVideoHeightKey: height,
             AVVideoCompressionPropertiesKey: [
-                AVVideoAverageBitRateKey: max(width * height * 6, 2_000_000),
+                AVVideoAverageBitRateKey: Self.targetBitRate(width: width, height: height, fps: frameRate),
+                // AutoLevel needs the actual capture rate. The recording clock
+                // still determines timestamps, including gaps on static screens.
+                AVVideoExpectedSourceFrameRateKey: frameRate,
+                AVVideoMaxKeyFrameIntervalKey: 2 * frameRate,
+                AVVideoMaxKeyFrameIntervalDurationKey: 2.0,
                 AVVideoProfileLevelKey: AVVideoProfileLevelH264HighAutoLevel
             ]
         ]
         let video = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
         video.expectsMediaDataInRealTime = true
-        if writer.canAdd(video) {
-            writer.add(video)
-        }
+        video.mediaTimeScale = Self.videoTimeScale
+        guard writer.canAdd(video) else { throw AVError(.operationNotSupportedForAsset) }
+        writer.add(video)
         videoInput = video
         adaptor = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: video,
@@ -61,35 +83,33 @@ final class MovieWriter: @unchecked Sendable {
             ]
             let audio = AVAssetWriterInput(mediaType: .audio, outputSettings: audioSettings)
             audio.expectsMediaDataInRealTime = true
-            if writer.canAdd(audio) {
-                writer.add(audio)
-            }
+            guard writer.canAdd(audio) else { throw AVError(.operationNotSupportedForAsset) }
+            writer.add(audio)
             audioInput = audio
         } else {
             audioInput = nil
         }
     }
 
-    func appendVideo(_ sample: CMSampleBuffer, at seconds: Double) {
+    @discardableResult
+    func appendVideo(_ sample: CMSampleBuffer, at seconds: Double) -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        guard !sealed, let videoInput, let adaptor else { return }
-        startIfNeeded()
-        guard videoInput.isReadyForMoreMediaData else { return }
-        guard let buffer = CMSampleBufferGetImageBuffer(sample) else { return }
-        let time = CMTime(seconds: max(seconds, 0), preferredTimescale: 600)
-        if wroteVideo && CMTimeCompare(time, lastVideoTime) <= 0 { return }
-        adaptor.append(buffer, withPresentationTime: time)
+        guard !sealed, let videoInput, let adaptor, let buffer = CMSampleBufferGetImageBuffer(sample),
+              startIfNeeded(), videoInput.isReadyForMoreMediaData else { return false }
+        let time = Self.timestamp(seconds)
+        guard !wroteVideo || CMTimeCompare(time, lastVideoTime) > 0,
+              adaptor.append(buffer, withPresentationTime: time) else { return false }
         lastVideoTime = time
         lastVideoBuffer = buffer
         wroteVideo = true
+        return true
     }
 
     func appendAudio(_ sample: CMSampleBuffer, at seconds: Double) {
         lock.lock()
         defer { lock.unlock() }
-        guard !sealed, let audioInput else { return }
-        startIfNeeded()
+        guard !sealed, let audioInput, startIfNeeded() else { return }
         AssetWriterSupport.appendPCM(sample, at: seconds, to: audioInput, cursor: &audioTime, standalone: false)
     }
 
@@ -98,7 +118,7 @@ final class MovieWriter: @unchecked Sendable {
         let shouldFinish = seal(at: seconds)
         guard shouldFinish, writer.status == .writing else { return }
         // A duplicated final frame otherwise inherits the entire preceding still interval.
-        writer.endSession(atSourceTime: CMTime(seconds: max(seconds, duration, 1.0 / 600), preferredTimescale: 600))
+        writer.endSession(atSourceTime: Self.timestamp(max(seconds, duration, 1.0 / 600)))
         videoInput?.markAsFinished()
         audioInput?.markAsFinished()
         await AssetWriterSupport.finish(writer)
@@ -114,10 +134,8 @@ final class MovieWriter: @unchecked Sendable {
             return false
         }
         if let adaptor, let videoInput, let lastVideoBuffer, videoInput.isReadyForMoreMediaData {
-            let end = CMTime(seconds: max(seconds, lastVideoTime.seconds), preferredTimescale: 600)
-            if CMTimeCompare(end, lastVideoTime) > 0 {
-                startIfNeeded()
-                adaptor.append(lastVideoBuffer, withPresentationTime: end)
+            let end = Self.timestamp(max(seconds, lastVideoTime.seconds))
+            if CMTimeCompare(end, lastVideoTime) > 0, adaptor.append(lastVideoBuffer, withPresentationTime: end) {
                 lastVideoTime = end
             }
         }
@@ -130,10 +148,11 @@ final class MovieWriter: @unchecked Sendable {
         return max(lastVideoTime.seconds, audioTime.seconds)
     }
 
-    private func startIfNeeded() {
-        guard !started else { return }
-        writer.startWriting()
+    private func startIfNeeded() -> Bool {
+        if started { return writer.status == .writing }
+        guard writer.status == .unknown, writer.startWriting() else { return false }
         writer.startSession(atSourceTime: .zero)
         started = true
+        return true
     }
 }

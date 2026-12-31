@@ -249,11 +249,12 @@ enum ExportService {
                 document: document,
                 outputTime: time,
                 canvas: canvas,
+                referenceCanvas: FrameComposer.referenceCanvas(for: document),
                 backgroundImage: background
             )
         }
         if let playbackBuffer, let frame = compose(.playback(playbackBuffer)) { return frame }
-        // Paused frames, exports, rotated imports and unavailable GPU surfaces.
+        // Exports, magnifier, rotated imports and unavailable GPU surfaces.
         guard let screen = sampler.image(at: moment.sourceTime, url: screenURL) else { return nil }
         return compose(.image(screen))
     }
@@ -295,21 +296,47 @@ enum ExportService {
         let videoDuration = try await videoAsset.load(.duration)
         try compositionVideo?.insertTimeRange(CMTimeRange(start: .zero, duration: videoDuration), of: videoTrack, at: .zero)
 
-        let mix = try await addSoundtrack(to: composition, document: document,
-                                          projectDirectory: projectDirectory, videoDuration: videoDuration)
+        let profile = document.export.proresProfile
+        let preserveProfile = document.export.format == .prores && (profile == .lt || profile == .hq)
+        let audio = preserveProfile ? AVMutableComposition() : composition
+        let mix = try await addSoundtrack(to: audio, document: document, projectDirectory: projectDirectory,
+                                          videoDuration: videoDuration)
 
-        try? FileManager.default.removeItem(at: destination)
         let preset: String
-        if document.export.format == .prores {
-            switch document.export.proresProfile {
-            case .lt: preset = AVAssetExportPresetAppleProRes422LPCM
-            case .standard: preset = AVAssetExportPresetAppleProRes422LPCM
-            case .hq: preset = AVAssetExportPresetAppleProRes422LPCM
-            case .fourFourFour: preset = AVAssetExportPresetAppleProRes4444LPCM
+        var temporaryAudio: URL?
+        defer { if let temporaryAudio { try? FileManager.default.removeItem(at: temporaryAudio) } }
+        if preserveProfile {
+            // The ProRes 422 preset converts LT and HQ to standard 422. Passthrough
+            // preserves the original compressed samples, but ignores an audio mix.
+            // Render just that mix to PCM first, then copy both streams unchanged.
+            if let mix, try await audio.load(.duration) > .zero {
+                let url = videoURL.deletingLastPathComponent().appendingPathComponent("\(UUID()).mov")
+                temporaryAudio = url
+                try await exportComposition(audio, mix: mix, preset: AVAssetExportPresetAppleProRes422LPCM,
+                                            destination: url, fileType: .mov)
+                let asset = AVURLAsset(url: url)
+                guard let track = try await asset.loadTracks(withMediaType: .audio).first,
+                      let target = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+                else { throw RecorderError.writerFailed }
+                let range = CMTimeRangeGetIntersection(try await track.load(.timeRange),
+                                                       otherRange: CMTimeRange(start: .zero, duration: videoDuration))
+                try target.insertTimeRange(range, of: track, at: range.start)
             }
+            preset = AVAssetExportPresetPassthrough
+        } else if document.export.format == .prores {
+            preset = profile == .fourFourFour ? AVAssetExportPresetAppleProRes4444LPCM : AVAssetExportPresetAppleProRes422LPCM
         } else {
             preset = AVAssetExportPresetHighestQuality
         }
+
+        try? FileManager.default.removeItem(at: destination)
+        try await exportComposition(composition, mix: preserveProfile ? nil : mix, preset: preset,
+                                    destination: destination, fileType: fileType)
+    }
+
+    private static func exportComposition(
+        _ composition: AVMutableComposition, mix: AVAudioMix?, preset: String, destination: URL, fileType: AVFileType
+    ) async throws {
         guard let session = AVAssetExportSession(asset: composition, presetName: preset) else {
             throw RecorderError.writerFailed
         }

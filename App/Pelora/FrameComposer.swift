@@ -38,17 +38,30 @@ enum FrameComposer {
         case playback(CVPixelBuffer)
     }
 
+    static func referenceCanvas(for document: ProjectDocument) -> CGSize {
+        let size = document.export.canvas(aspect: document.style.aspect)
+        let canvas = CGSize(width: size.width, height: size.height)
+        return document.export.format == .gif ? document.export.gifSize(for: canvas) : canvas
+    }
+
+    static func backgroundBlurRadius(document: ProjectDocument, canvas: CGSize) -> CGFloat {
+        let blur = document.resolvedFinish.backgroundBlur
+        return blur > 0.02 ? (2 + blur * 18) * canvas.width / referenceCanvas(for: document).width : 0
+    }
+
     static func render(
         screen: Screen,
         motionPreview: MotionPreview? = nil,
         camera: CGImage?,
         document: ProjectDocument,
         outputTime: Double,
-        canvas: CGSize,
+        canvas outputSize: CGSize,
+        referenceCanvas: CGSize? = nil,
         backgroundImage: CGImage? = nil
     ) -> CGImage? {
-        let width = Int(canvas.width)
-        let height = Int(canvas.height)
+        let canvas = referenceCanvas ?? outputSize
+        let width = Int(outputSize.width)
+        let height = Int(outputSize.height)
         guard width > 1, height > 1 else { return nil }
         guard let moment = document.timeline.locate(outputTime: outputTime),
               let take = document.take(id: moment.clip.takeID) else { return nil }
@@ -65,6 +78,14 @@ enum FrameComposer {
             bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
         ) else { return nil }
         context.interpolationQuality = .high
+
+        // Lay out text, cursor, effects and camera in export coordinates.
+        // Only the preview's bitmap resolution changes between pause and play.
+        let sx = outputSize.width / canvas.width
+        let sy = outputSize.height / canvas.height
+        func aligned(_ value: CGFloat, _ scale: CGFloat) -> CGFloat {
+            (value * scale).rounded() / scale
+        }
 
         let finish = document.resolvedFinish
         let crop = CropMath.clamped(finish.crop)
@@ -87,8 +108,15 @@ enum FrameComposer {
         let fitWidth = frame.width * fit
         let fitHeight = frame.height * fit
         let stage = document.cameraStage(atOutputTime: outputTime)
-        let content = camera != nil && (stage == .full || stage == .split) ? bounds :
-            CGRect(x: bounds.midX - fitWidth / 2, y: bounds.midY - fitHeight / 2, width: fitWidth, height: fitHeight)
+        // Align the destination once. A fractional draw would resample even a
+        // perfectly scaled screen and soften fine rules, text and code. Keep
+        // the source and zoom fractional, and map all overlays to this same box.
+        let cameraFillsBounds = camera != nil && (stage == .full || stage == .split)
+        let contentWidth = aligned(cameraFillsBounds ? bounds.width : fitWidth, sx)
+        let contentHeight = aligned(cameraFillsBounds ? bounds.height : fitHeight, sy)
+        let content = CGRect(x: aligned(bounds.midX - contentWidth / 2, sx),
+                             y: aligned(bounds.midY - contentHeight / 2, sy),
+                             width: contentWidth, height: contentHeight)
         let radius = document.style.cornerRadius * min(content.width, content.height)
 
         let track = CropMath.remap(take.cursor, crop: crop)
@@ -113,11 +141,12 @@ enum FrameComposer {
         let visible = ZoomEngine.visibleRect(for: pose)
         let axis = document.splitAxis(atOutputTime: outputTime)
         let preparedCamera = camera.map { prepared($0, finish: finish) }
+        let showsScreen = stage != .full || preparedCamera == nil
         let screenContent: CGRect
         if stage == .split, preparedCamera != nil, axis == .stacked {
-            screenContent = CGRect(x: content.minX, y: content.minY + content.height * 0.40, width: content.width, height: content.height * 0.60)
+            screenContent = content.divided(atDistance: aligned(content.height * 0.40, sy), from: .minYEdge).remainder
         } else if stage == .split, preparedCamera != nil {
-            screenContent = CGRect(x: content.minX, y: content.minY, width: content.width * 0.58, height: content.height)
+            screenContent = content.divided(atDistance: aligned(content.width * 0.58, sx), from: .minXEdge).slice
         } else {
             screenContent = content
         }
@@ -130,25 +159,29 @@ enum FrameComposer {
         )
         // The motion pass runs in parallel with decoding and resampling the screen.
         var playbackImage: CGImage?
-        if case .playback(let buffer) = screen {
-            playbackImage = MetalScale.playback(buffer, source: source, size: screenContent.size)
+        if showsScreen, case .playback(let buffer) = screen {
+            let size = CGSize(width: screenContent.width * sx, height: screenContent.height * sy)
+            playbackImage = MetalScale.playback(buffer, source: source, size: size)
             guard playbackImage != nil else { return nil }
         }
         if finish.transparentBackdrop && document.export.format == .prores && document.export.proresProfile.keepsAlpha {
-            context.clear(CGRect(origin: .zero, size: canvas))
+            context.clear(CGRect(origin: .zero, size: outputSize))
         } else if let motionPreview, let image = motionPreview.frame() {
-            context.draw(image, in: CGRect(origin: .zero, size: canvas))
+            context.draw(image, in: CGRect(origin: .zero, size: outputSize))
         } else {
-            drawBackground(document.style.background, time: outputTime, image: backgroundImage, blur: finish.backgroundBlur, in: context, size: canvas)
+            let blur = finish.backgroundBlur > 0.02 ? (2 + finish.backgroundBlur * 18) * sx : 0
+            drawBackground(document.style.background, time: outputTime, image: backgroundImage, blur: blur, in: context, size: outputSize)
         }
+        context.scaleBy(x: sx, y: sy)
 
         if document.style.shadow > 0.01 {
             let radians = finish.shadowAngle * .pi / 180
-            let distance = finish.shadowDistance * document.style.shadow
+            // Quartz specifies shadow offset and blur in device pixels.
+            let distance = finish.shadowDistance * document.style.shadow * sx
             context.saveGState()
             context.setShadow(
                 offset: CGSize(width: cos(radians) * distance, height: -sin(radians) * distance),
-                blur: (16 + 28 * finish.shadowSoftness) * document.style.shadow,
+                blur: (16 + 28 * finish.shadowSoftness) * document.style.shadow * sx,
                 color: NSColor.black.withAlphaComponent(0.28 * document.style.shadow).cgColor
             )
             context.setFillColor(NSColor.black.cgColor)
@@ -166,7 +199,7 @@ enum FrameComposer {
             context.restoreGState()
         }
 
-        if stage != .full || preparedCamera == nil {
+        if showsScreen {
             context.saveGState()
             context.addPath(CGPath(roundedRect: screenContent, cornerWidth: radius, cornerHeight: radius, transform: nil))
             context.clip()
@@ -183,7 +216,7 @@ enum FrameComposer {
             if let playbackImage {
                 context.draw(playbackImage, in: screenContent)
             } else if useGlass, let picture {
-                context.draw(picture, in: screenContent)
+                drawSharp(picture, in: screenContent, context: context)
                 let pointer = CropMath.remap(track.sample(at: pointerTime).position, crop: .unit)
                 drawFocusGlass(
                     picture: picture,
@@ -211,7 +244,7 @@ enum FrameComposer {
                         finish: finish,
                         visible: useGlass ? .unit : visible,
                         content: screenContent,
-                        canvas: CGRect(x: 0, y: 0, width: width, height: height),
+                        canvas: CGRect(origin: .zero, size: canvas),
                         context: context
                     )
                     context.saveGState()
@@ -293,14 +326,9 @@ enum FrameComposer {
         } else if let preparedCamera, stage == .split {
             let cameraRect: CGRect
             if axis == .stacked {
-                cameraRect = CGRect(x: content.minX, y: content.minY, width: content.width, height: content.height * 0.40)
+                cameraRect = CGRect(x: content.minX, y: content.minY, width: content.width, height: screenContent.minY - content.minY)
             } else {
-                cameraRect = CGRect(
-                    x: content.minX + content.width * 0.60,
-                    y: content.minY,
-                    width: content.width * 0.40,
-                    height: content.height
-                )
+                cameraRect = content.divided(atDistance: aligned(content.width * 0.40, sx), from: .maxXEdge).slice
             }
             context.saveGState()
             context.addPath(CGPath(roundedRect: cameraRect, cornerWidth: radius, cornerHeight: radius, transform: nil))
@@ -366,7 +394,7 @@ enum FrameComposer {
                 context.draw(image, in: CGRect(origin: .zero, size: size))
             }
         }
-        if blur > 0.02, let drawn = context.makeImage(), let softened = blurred(drawn, radius: 2 + blur * 18) {
+        if blur > 0, let drawn = context.makeImage(), let softened = blurred(drawn, radius: blur) {
             context.draw(softened, in: CGRect(origin: .zero, size: size))
         }
     }
@@ -403,8 +431,9 @@ enum FrameComposer {
     }
 
     private static func drawSharp(_ image: CGImage, source: CGRect? = nil, in rect: CGRect, context: CGContext) {
-        let width = max(Int(rect.width.rounded()), 2)
-        let height = max(Int(rect.height.rounded()), 2)
+        let pixels = context.convertToDeviceSpace(rect)
+        let width = max(Int(pixels.width.rounded()), 2)
+        let height = max(Int(pixels.height.rounded()), 2)
         if let scaled = MetalScale.lanczos(image, width: width, height: height, source: source) {
             context.draw(scaled, in: rect)
         } else if let source, let piece = image.cropping(to: source.integral) {
@@ -416,10 +445,10 @@ enum FrameComposer {
 
     private static func blurRegion(_ rect: CGRect, canvas: CGSize, context: CGContext) {
         let top = canvas.height - rect.maxY
-        let crop = CGRect(x: rect.minX, y: top, width: rect.width, height: rect.height).integral
+        let crop = context.convertToDeviceSpace(CGRect(x: rect.minX, y: top, width: rect.width, height: rect.height)).integral
         guard crop.width > 2, crop.height > 2, let snapshot = context.makeImage(),
               let piece = snapshot.cropping(to: crop),
-              let blurred = MetalScale.blurred(piece, radius: 12) else {
+              let blurred = MetalScale.blurred(piece, radius: 12 * context.ctm.a) else {
             // A missed GPU render must never uncover a region marked for privacy.
             context.saveGState()
             context.setAlpha(1)
@@ -545,13 +574,14 @@ enum FrameComposer {
         context: CGContext
     ) {
         context.saveGState()
+        let shadowScale = abs(context.ctm.a)
         context.translateBy(x: point.x, y: point.y)
         context.rotate(by: CGFloat(tilt))
         context.translateBy(x: -point.x, y: -point.y)
         if finish.cursorShadow {
             context.setShadow(
-                offset: CGSize(width: 0, height: -1.2),
-                blur: 2.4 + 4 * finish.cursorShadowStrength,
+                offset: CGSize(width: 0, height: -1.2 * shadowScale),
+                blur: (2.4 + 4 * finish.cursorShadowStrength) * shadowScale,
                 color: NSColor.black.withAlphaComponent(0.28 * finish.cursorShadowStrength).cgColor
             )
         }

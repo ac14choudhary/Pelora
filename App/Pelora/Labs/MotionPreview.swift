@@ -36,8 +36,8 @@ final class MotionPreview {
                                           bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
                   renderer?.draw(key.motion, at: time, into: context) == true,
                   let result = context.makeImage() else { return }
-            if key.blur > 0.02 {
-                image = MetalScale.blurred(result, radius: 2 + key.blur * 18) ?? result
+            if key.blur > 0 {
+                image = MetalScale.blurred(result, radius: key.blur) ?? result
             } else {
                 image = result
             }

@@ -269,6 +269,7 @@ struct PeloraHarness {
         let masks = model.document.masks
         let found = model.canExport && model.finish.hideSensitive && model.lastError == nil &&
             masks.contains { $0.label == "phrase" } && masks.contains { $0.label == "email" }
+        let scanStatus = model.lastError ?? model.statusMessage
         model.undo()
         let restored = model.document.masks == manual
         model.redo()
@@ -279,7 +280,7 @@ struct PeloraHarness {
         let privateManifest = !String(decoding: data, as: UTF8.self).lowercased().contains("beacon")
         return [
             ["feature": "Scan blocks export, cancels, restarts and covers a local phrase and email",
-             "ok": blocked && cancelled && found],
+             "ok": blocked && cancelled && found, "status": scanStatus],
             ["feature": "Privacy undo, redo and reopen preserve covers without storing search terms",
              "ok": restored && found && cleared && model.document.masks == masks && privateManifest]
         ]
@@ -691,7 +692,7 @@ struct PeloraHarness {
         try await ExportService.export(document: split, projectDirectory: project, to: splitURL) { _ in }
         var splitCheck = try await inspect(url: splitURL, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
         let splitFrames = try sampleFrames(asset: AVURLAsset(url: splitURL), times: [0.8])
-        if let frame = splitFrames.first, magentaCount(frame, region: .right) < 80 {
+        if (splitFrames.first.map { magentaCount($0, region: .right) } ?? 0) < 10_000 {
             splitCheck["ok"] = false
             splitCheck["reasons"] = ["side-by-side camera pane was missing"]
         }
@@ -708,7 +709,7 @@ struct PeloraHarness {
         try await ExportService.export(document: stacked, projectDirectory: project, to: stackedURL) { _ in }
         var stackedCheck = try await inspect(url: stackedURL, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
         let stackedFrames = try sampleFrames(asset: AVURLAsset(url: stackedURL), times: [0.8])
-        if let frame = stackedFrames.first, magentaCount(frame, region: .bottom) < 80 {
+        if (stackedFrames.first.map { magentaCount($0, region: .bottom) } ?? 0) < 10_000 {
             stackedCheck["ok"] = false
             stackedCheck["reasons"] = ["stacked camera pane was missing"]
         }
@@ -727,7 +728,7 @@ struct PeloraHarness {
         try await ExportService.export(document: prores, projectDirectory: project, to: proresURL) { _ in }
         var proresCheck = try await inspect(url: proresURL, format: .prores, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
         let probe = try probeVideo(proresURL)
-        if !probe.contains("4444") && !probe.lowercased().contains("prores") {
+        if !probe.contains("ap4h") {
             proresCheck["ok"] = false
             proresCheck["reasons"] = ["ProRes 4444 profile was missing: \(probe)"]
         }
@@ -742,6 +743,25 @@ struct PeloraHarness {
         }
         results.append(proresCheck)
 
+        for (profile, tag) in [(ProResProfile.lt, "apcs"), (.standard, "apcn"), (.hq, "apch")] {
+            prores.export.proresProfile = profile
+            prores.finish = document.resolvedFinish
+            let url = root.appendingPathComponent("export-prores-\(profile.rawValue).mov")
+            try await ExportService.export(document: prores, projectDirectory: project, to: url) { _ in }
+            var check = try await inspect(url: url, format: .prores, aspect: .wide,
+                                          expectedDuration: 2, expectedFPS: 24, expectZoom: false)
+            let info = try probeVideo(url)
+            let track = try await AVURLAsset(url: url).loadTracks(withMediaType: .audio).first
+            let audio = try await track?.load(.formatDescriptions).first
+            if !info.contains(tag) || audio?.mediaSubType.rawValue != kAudioFormatLinearPCM {
+                check["ok"] = false
+                check["reasons"] = (check["reasons"] as? [String] ?? []) +
+                    ["Expected ProRes \(profile.label) with PCM audio, found \(info)"]
+            }
+            results.append(check)
+        }
+
+        results.append(["feature": "One-pixel rules stay sharp inside a 12% margin", "ok": sharpRules()])
         let sharpPoster = root.appendingPathComponent("sharp.png")
         try writePoster(to: sharpPoster, width: 1280, height: 720)
         let sharpMovie = root.appendingPathComponent("sharp.mov")
@@ -848,11 +868,12 @@ struct PeloraHarness {
         model.document = document
         model.projectURL = project
         model.seek(to: 0)
+        let viewport = PreviewViewport(available: CGSize(width: 640, height: 360), aspect: model.document.style.aspect, displayScale: 2)
         let renderer = PreviewRenderer()
-        let first = await renderer.render(PreviewRequest(model: model)!)
+        let first = await renderer.render(PreviewRequest(model: model, viewport: viewport)!)
         model.checkpoint()
         model.selectedCameraVisible = false
-        let hidden = await renderer.render(PreviewRequest(model: model)!)
+        let hidden = await renderer.render(PreviewRequest(model: model, viewport: viewport)!)
         model.undo()
         results.append(["feature": "Camera visible on frame one with a previously hidden look, hide and undo",
                         "ok": first.map(magentaCorner) ?? 0 > 40 && hidden.map(magentaCorner) ?? 100 < 40 && model.selectedCameraVisible])
@@ -1133,12 +1154,13 @@ struct PeloraHarness {
         model.document.zooms = []
         model.document.takes[0].cursor = CursorTrack()
         model.isPlaying = true
+        let viewport = PreviewViewport(available: CGSize(width: 818, height: 460), aspect: model.document.style.aspect, displayScale: 2)
         let renderer = PreviewRenderer()
         var checks: [[String: Any]] = []
 
         func frame(_ time: Double) async -> CGImage? {
             model.playhead = time
-            guard let request = PreviewRequest(model: model) else { return nil }
+            guard let request = PreviewRequest(model: model, viewport: viewport) else { return nil }
             return await renderer.render(request)
         }
 
@@ -1146,7 +1168,7 @@ struct PeloraHarness {
         // Compare it separately from the recording. Allow one level of GPU
         // rounding in the blurred output when comparing identical phases.
         func margin(_ time: Double) async -> [UInt8]? {
-            guard let image = await frame(time), image.width == 1024,
+            guard let image = await frame(time), image.width == 1636, image.height == 920,
                   let strip = image.cropping(to: CGRect(x: 0, y: 0, width: 64, height: image.height)) else { return nil }
             return rgba(strip)
         }
@@ -1184,8 +1206,26 @@ struct PeloraHarness {
         model.isPlaying = false
         let paused = await frame(0.25)
         checks.append(["feature": "Cropped decoder surface and paused frame show the same subject",
-                       "ok": playing?.width == 1024 && paused?.width == 1280 &&
+                       "ok": playing?.width == 1636 && paused?.width == 1636 &&
                            playing.map(looksZoomedTowardTopLeft) == true && paused.map(looksZoomedTowardTopLeft) == true])
+
+        // Changing monitors or enlarging an already paused editor must request
+        // a new image without relying on a playhead tick to trigger a refresh.
+        let regular = PreviewViewport(available: viewport.frame.size, aspect: .wide, displayScale: 1)
+        let expanded = PreviewViewport(available: CGSize(width: 1280, height: 720), aspect: .wide, displayScale: 2)
+        let first = PreviewRequest(model: model, viewport: regular)!
+        let second = PreviewRequest(model: model, viewport: viewport)!
+        let third = PreviewRequest(model: model, viewport: expanded)!
+        let regularImage = await renderer.render(first)
+        let expandedImage = await renderer.render(third)
+        model.isPlaying = true
+        let active = PreviewRequest(model: model, viewport: expanded)!
+        let activeImage = await renderer.render(active)
+        checks.append(["feature": "Paused preview follows the display and window size at a fixed playhead",
+                       "ok": first != second && second != third && third != active &&
+                           first.time == third.time && regularImage?.width == 818 && regularImage?.height == 460 &&
+                           expandedImage?.width == 2560 && expandedImage?.height == 1440 &&
+                           activeImage?.width == 1920 && activeImage?.height == 1080])
         return checks
     }
 
@@ -1194,6 +1234,7 @@ struct PeloraHarness {
         let model = AppModel(persistsPreferences: false)
         model.document = document
         model.projectURL = project
+        let viewport = PreviewViewport(available: CGSize(width: 640, height: 360), aspect: model.document.style.aspect, displayScale: 2)
         let renderer = PreviewRenderer()
         var results: [[String: Any]] = []
         var probes = 0
@@ -1217,7 +1258,7 @@ struct PeloraHarness {
         var sampled = true
         for time in [0, 0.033, 0.067, 1.8, 0.25, document.timeline.outputDuration] {
             model.playhead = time
-            guard let request = PreviewRequest(model: model),
+            guard let request = PreviewRequest(model: model, viewport: viewport),
                   let frame = await renderer.render(request), frame.width == 1280 else {
                 sampled = false
                 break
@@ -1229,12 +1270,12 @@ struct PeloraHarness {
         model.document.zooms = []
         model.document.takes[0].cursor = CursorTrack(samples: Array(document.takes[0].cursor.samples.prefix(1)))
         model.playhead = 0.3
-        let orphan = await renderer.render(PreviewRequest(model: model)!)
+        let orphan = await renderer.render(PreviewRequest(model: model, viewport: viewport)!)
         model.document.takes[0].cursor = CursorTrack()
-        let clean = await renderer.render(PreviewRequest(model: model)!)
+        let clean = await renderer.render(PreviewRequest(model: model, viewport: viewport)!)
         model.document = document
         model.document.zooms = []
-        let moving = await renderer.render(PreviewRequest(model: model)!)
+        let moving = await renderer.render(PreviewRequest(model: model, viewport: viewport)!)
         let same = orphan.map(rgba) == clean.map(rgba)
         results.append(["feature": "No phantom pointer when tracking is missing",
                         "ok": same && clean != nil && moving != nil && moving.map(rgba) != clean.map(rgba)])
@@ -1624,8 +1665,9 @@ struct PeloraHarness {
         let w = image.width
         let h = image.height
         var count = 0
-        let y0 = region == .bottom ? (h * 2 / 3) : (h / 4)
-        let y1 = region == .bottom ? (h - 8) : (h * 3 / 4)
+        // rgba() flips the image. Row zero here is the bottom of the film.
+        let y0 = region == .bottom ? 8 : (h / 4)
+        let y1 = region == .bottom ? (h / 3) : (h * 3 / 4)
         let x0 = region == .right ? (w * 2 / 3) : (w / 4)
         let x1 = region == .right ? (w - 8) : (w * 3 / 4)
         for y in y0..<y1 {
@@ -1653,7 +1695,7 @@ struct PeloraHarness {
     static func probeVideo(_ url: URL) throws -> String {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/opt/homebrew/bin/ffprobe")
-        process.arguments = ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,profile,pix_fmt", "-of", "csv=p=0", url.path]
+        process.arguments = ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,profile,pix_fmt,codec_tag_string", "-of", "csv=p=0", url.path]
         let pipe = Pipe()
         process.standardOutput = pipe
         try process.run()
@@ -1921,6 +1963,32 @@ struct PeloraHarness {
         ctx.scaleBy(x: 1, y: -1)
         ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
         return data
+    }
+
+    static func sharpRules() -> Bool {
+        // A 12% margin leaves 699.2 pixels vertically. The nearest fitted
+        // image is 1243 × 699. A half-pixel offset blurs these lines to gray.
+        let w = 1243, h = 699
+        guard let context = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: w, height: h))
+        context.setFillColor(gray: 0, alpha: 1)
+        for x in stride(from: 0, to: w, by: 2) {
+            context.fill(CGRect(x: x, y: 0, width: 1, height: h))
+        }
+        var film = ProjectDocument(name: "Fine lines")
+        film.appendTake(Take(name: "Rules", duration: 1, pixelWidth: w, pixelHeight: h, screenFile: "rules.mov"))
+        film.style = StageStyle(padding: 0.12)
+        guard let rules = context.makeImage(),
+              let image = FrameComposer.render(screen: .image(rules), camera: nil, document: film,
+                                               outputTime: 0, canvas: CGSize(width: 1636, height: 920)),
+              let row = image.cropping(to: CGRect(x: 700, y: 460, width: 200, height: 1)) else { return false }
+        let pixels = rgba(row)
+        return stride(from: 4, to: pixels.count, by: 4).allSatisfy {
+            abs(Int(pixels[$0]) - Int(pixels[$0 - 4])) > 240
+        }
     }
 
     static func writePoster(to url: URL, width: Int, height: Int) throws {

@@ -5,13 +5,17 @@ import SwiftUI
 struct StagePreview: View {
     @Bindable var model: AppModel
     @State private var previewState = StageFrames()
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
         GeometryReader { proxy in
+            let viewport = PreviewViewport(available: proxy.size, aspect: model.document.style.aspect,
+                                           displayScale: displayScale)
             ZStack {
                 PeloraTheme.paper
-                preview(in: proxy.size)
-                    .onChange(of: PreviewRequest(model: model), initial: true) { _, request in
+                preview(in: viewport.frame.size)
+                    .position(x: viewport.frame.midX, y: viewport.frame.midY)
+                    .onChange(of: PreviewRequest(model: model, viewport: viewport), initial: true) { _, request in
                         previewState.submit(request)
                     }
             }
@@ -21,13 +25,12 @@ struct StagePreview: View {
     }
 
     @ViewBuilder
-    private func preview(in size: CGSize) -> some View {
-        let canvas = fittedCanvas(in: size)
+    private func preview(in canvas: CGSize) -> some View {
         ZStack {
             if let image = previewState.image {
-                Image(decorative: image, scale: 1)
+                Image(decorative: image, scale: displayScale)
                     .resizable()
-                    .scaledToFit()
+                    .interpolation(.high)
                     .frame(width: canvas.width, height: canvas.height)
                     .overlay {
                         if model.finish.socialGuide {
@@ -64,16 +67,6 @@ struct StagePreview: View {
             }
         }
     }
-
-    private func fittedCanvas(in size: CGSize) -> CGSize {
-        let ratio = model.document.style.aspect.ratio
-        let maxWidth = size.width
-        let maxHeight = size.height
-        if maxWidth / maxHeight > ratio {
-            return CGSize(width: maxHeight * ratio, height: maxHeight)
-        }
-        return CGSize(width: maxWidth, height: maxWidth / ratio)
-    }
 }
 
 /// Editor-only. The media renderer is also used for frame copies and export.
@@ -99,9 +92,12 @@ struct PreviewRequest: Equatable, Sendable {
     let directory: URL
     let time: Double
     let playing: Bool
+    var canvas: CGSize
 
-    @MainActor init?(model: AppModel) {
+    @MainActor init?(model: AppModel, viewport: PreviewViewport) {
         guard let url = model.projectURL, !model.document.timeline.clips.isEmpty else { return nil }
+        canvas = viewport.renderSize(playing: model.isPlaying)
+        guard canvas.width >= 2, canvas.height >= 2 else { return nil }
         document = model.document
         directory = url
         time = model.playhead
@@ -125,14 +121,14 @@ actor PreviewRenderer {
         guard let moment = request.document.timeline.locate(outputTime: request.time),
               let take = request.document.take(id: moment.clip.takeID) else { return nil }
         let doc = request.document
-        let size = CanvasMath.size(aspect: doc.style.aspect, longEdge: request.playing ? 1024 : 1280)
-        let canvas = CGSize(width: size.width, height: size.height)
+        let canvas = request.canvas
         let background = doc.style.background
         let finish = doc.resolvedFinish
         let animate = request.playing && background.kind == .motion &&
             !(finish.transparentBackdrop && doc.export.format == .prores && doc.export.proresProfile.keepsAlpha)
         if animate {
-            motion.prepare(background.motion ?? MotionBackground(), time: request.time, size: canvas, blur: finish.backgroundBlur)
+            motion.prepare(background.motion ?? MotionBackground(), time: request.time, size: canvas,
+                           blur: FrameComposer.backgroundBlurRadius(document: doc, canvas: canvas))
         } else {
             motion.endPlayback()
         }
@@ -142,7 +138,8 @@ actor PreviewRenderer {
             await sampler.prepare(request.directory.appendingPathComponent(camera))
         }
         return autoreleasepool {
-            let buffer = request.playing && !finish.focusGlass
+            // Sample the same native decoder surface when paused and playing.
+            let buffer = !finish.focusGlass
                 ? sampler.videoBuffer(at: moment.sourceTime, url: screenURL) : nil
             return ExportService.renderFrame(
                 document: doc, projectDirectory: request.directory, time: request.time,
@@ -162,10 +159,14 @@ final class StageFrames {
     @ObservationIgnored private let renderer = PreviewRenderer()
     @ObservationIgnored private var pending: PreviewRequest?
     @ObservationIgnored private var running = false
+    @ObservationIgnored private var resolution = PlaybackResolution()
     @ObservationIgnored private var directory: URL?
 
     func submit(_ request: PreviewRequest?) {
-        if directory != request?.directory { image = nil }
+        if directory != request?.directory {
+            image = nil
+            resolution = PlaybackResolution()
+        }
         directory = request?.directory
         pending = request
         loading = request != nil && image == nil
@@ -175,11 +176,17 @@ final class StageFrames {
             defer { running = false }
             while let job = pending {
                 pending = nil
-                let result = await renderer.render(job)
+                var frame = job
+                frame.canvas = resolution.size(for: job.canvas, playing: job.playing)
+                let start = CACurrentMediaTime()
+                let result = await renderer.render(frame)
                 guard directory == job.directory else { continue }
-                if let next = pending, next.document != job.document || abs(next.time - job.time) > 0.5 {
+                if let next = pending, next.document != job.document || next.canvas != job.canvas ||
+                    next.playing != job.playing ||
+                    abs(next.time - job.time) > 0.5 {
                     continue
                 }
+                if job.playing { resolution.record(renderTime: CACurrentMediaTime() - start) }
                 image = result
                 loading = false
             }
