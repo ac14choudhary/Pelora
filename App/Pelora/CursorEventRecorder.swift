@@ -120,14 +120,20 @@ final class CursorEventRecorder: @unchecked Sendable {
     // Both the event tap and the heartbeat are installed on the main run loop.
     private func overControls(_ point: CGPoint) -> Bool {
         MainActor.assumeIsolated {
-            RecordingHUD.shared.contains(eventPoint: point) || LiveCameraPanel.shared.contains(eventPoint: point)
+            RecordingHUD.shared.contains(eventPoint: point) || LiveCameraPanel.shared.contains(eventPoint: point) ||
+                SpeakerNotesPanel.shared.contains(eventPoint: point)
         }
     }
 
     private func handle(type: CGEventType, event: CGEvent) {
         if type == .leftMouseDown { draggingControls = overControls(event.location) }
         defer { if type == .leftMouseUp { draggingControls = false } }
-        guard let clock, !clock.isPaused else { return }
+        guard let clock, !clock.isPaused else {
+            // A release while paused must not leave the pointer pressed on resume.
+            if type == .leftMouseUp { leftDown = false }
+            if type == .rightMouseUp { rightDown = false }
+            return
+        }
         switch type {
         case .leftMouseDown:
             leftDown = true
@@ -213,6 +219,10 @@ final class CursorEventRecorder: @unchecked Sendable {
         let flags = event.flags
         let shortcut = flags.contains(.maskCommand) || flags.contains(.maskControl) || flags.contains(.maskAlternate)
         let keyCode = event.getIntegerValueField(.keyboardEventKeycode)
+        guard !MainActor.assumeIsolated({ SpeakerNotesPanel.shared.isEditing }) else { return }
+        // Pelora's global Record, Pause and Flag shortcuts are recorder controls.
+        if flags.contains([.maskCommand, .maskControl, .maskAlternate]), !flags.contains(.maskShift),
+           [15, 35, 3].contains(keyCode) { return }
         let label = shortcut ? shortcutLabel(flags: flags, keyCode: keyCode) : nil
         let key = KeyEvent(
             time: clock.now(),

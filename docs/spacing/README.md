@@ -256,3 +256,15 @@ The [measured 1260 × 760 pt editor](preview-v16.png) keeps the same controls an
 The 2× window previously enlarged a 720p image and could place the sampled recording between pixels. Pelora now samples the visible source region at the fitted pixel size and aligns it once. Overlays use film coordinates so changing the preview resolution keeps their placement stable. Paused previews have a 3840 × 2160 pixel budget. Playback starts with a 1920 × 1080 pixel budget and can step down and recover as render time changes. The same pixel counts apply to portrait and square projects. These limits leave the export settings alone.
 
 The synthetic checks cover display changes at a fixed playhead, one-pixel lines with a fractional margin, crop orientation, 60 fps timestamps, motion backgrounds, camera layouts and all four ProRes profiles. No personal footage was used.
+
+## v17 · Export and audio controls
+
+Ayush asked for a complete functional audit. The audit found that the GIF sheet displayed the movie frame rate, ProRes showed an unused quality selector, and the Music section still said Add after a track was attached. These findings come from the audit. The revised controls still await Ayush’s review.
+
+| Native example | Outer width | Usable width | Change |
+| --- | ---: | ---: | --- |
+| [Previous GIF sheet](gif-before-v17.png) and [updated GIF sheet](gif-v17.png) | 440 pt | 392 pt | The rate reflects encoder limits. Removing the misleading size estimate saves 26 pt. |
+| [ProRes 422](prores-v17.png) | 440 pt | 392 pt | The profile controls quality. The sheet is 69 pt shorter. |
+| [Previous music row](music-before-v17.png) and [music attached](music-after-v17.png) | 288 pt | 256 pt | Replace and Remove share the original 32 pt row. |
+
+The export sheets have 24 pt insets. A 12 pt label uses a 15 pt line box, then a 6 pt gap before the 36 pt menu. The 12 pt gaps between groups make each label sit closer to its own control. In the 1260 × 848 pt editor, the audio inspector has 16 pt side insets. The row uses 208 pt for Replace, 8 pt for the gap and 40 pt for Remove. Measurements follow layout boxes in 2× SwiftUI renders of a generated film. The dotted line marks the shared left inset.

@@ -38,7 +38,7 @@ struct RootView: View {
                     }
             }
         }
-        .disabled(model.isImporting)
+        .disabled(model.isImporting || model.isExporting)
         .overlay {
             if model.isImporting {
                 ZStack {
@@ -48,6 +48,10 @@ struct RootView: View {
             }
         }
         .background(PeloraTheme.paper)
+        .environment(\.sliderFocusChanged, { id, active in
+            if active { model.focusedSlider = id }
+            else if model.focusedSlider == id { model.focusedSlider = nil }
+        })
         .toolbarTips()
         .onAppear { model.reopenWindow = { [openWindow] in openWindow(id: "pelora-main") } }
         .sheet(isPresented: $model.showExporter) { ExportSheet(model: model) }
@@ -87,7 +91,7 @@ struct RootView: View {
 
     private var exportExplanation: String {
         if model.isExporting { return "An export is already in progress." }
-        if model.isScanningText { return "Wait for the privacy scan to finish." }
+        if model.isScanningText || model.isScanningFaces { return "Wait for the privacy scan to finish." }
         if model.isTranscribing { return "Wait for transcription to finish." }
         if model.busy { return "Wait for the current task to finish." }
         if model.document.timeline.clips.isEmpty { return "Add a clip before exporting." }
@@ -104,14 +108,14 @@ struct RootView: View {
                 .accessibilityValue(model.showsClips ? "Visible" : "Hidden")
             Text("Pelora").font(PeloraTheme.title).foregroundStyle(PeloraTheme.ink)
                 .padding(.trailing, 8)
-            KitInput(placeholder: "Film name", text: $model.document.name, label: "Film name")
+            KitInput(placeholder: "Film name", text: Binding(get: { model.document.name }, set: model.renameFilm), label: "Film name")
                 .frame(maxWidth: 200)
             Spacer(minLength: 8)
             canvasMenu
             Spacer(minLength: 8)
             if model.recoveredTakeMessage != nil {
                 Button("Recover take", systemImage: "arrow.counterclockwise.circle") { model.adoptRecoveredTake() }
-                    .toolbarTip("Recover take", "Add an interrupted recording back to this film.")
+                    .toolbarTip("Recover take", "Open the film with the interrupted recording and recover the take.")
             }
             Button("Undo", systemImage: "arrow.uturn.backward") { model.undo() }
                 .disabled(!model.canUndo)
@@ -198,6 +202,9 @@ struct RootView: View {
             } else if model.isTranscribing {
                 ProgressView().controlSize(.mini)
                 Text("Transcribing").font(PeloraTheme.caption)
+            } else if let progress = model.faceScanProgress {
+                ProgressView(value: progress).frame(width: 68)
+                Text("Checking faces").font(PeloraTheme.caption)
             } else if let progress = model.textScanProgress {
                 ProgressView(value: progress).frame(width: 68)
                 Text("Checking text").font(PeloraTheme.caption)
@@ -252,6 +259,7 @@ private final class KeyCatcher: NSView {
                 let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
                 guard modifiers.isEmpty else { return event }
                 if event.keyCode == 123 || event.keyCode == 124 {
+                    guard model.focusedSlider == nil else { return event }
                     model.stepFrame(event.keyCode == 123 ? -1 : 1)
                     return nil
                 }

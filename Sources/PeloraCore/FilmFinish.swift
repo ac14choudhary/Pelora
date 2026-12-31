@@ -445,6 +445,24 @@ public enum CropMath {
         return Rect2(x: x, y: y, width: width, height: height)
     }
 
+    /// Moving an edge on the initial full-frame crop must change the
+    /// picture. Keep a flush far edge anchored as the handle moves back.
+    public static func adjusting(_ crop: Rect2, _ field: WritableKeyPath<Rect2, Double>, to value: Double) -> Rect2 {
+        var next = clamped(crop)
+        if field == \.x {
+            let x = MathSupport.clamp(value, 0, 0.95)
+            next.width = next.maxX >= 1 - 0.000_001 ? 1 - x : min(next.width, 1 - x)
+            next.x = x
+        } else if field == \.y {
+            let y = MathSupport.clamp(value, 0, 0.95)
+            next.height = next.maxY >= 1 - 0.000_001 ? 1 - y : min(next.height, 1 - y)
+            next.y = y
+        } else {
+            next[keyPath: field] = value
+        }
+        return clamped(next)
+    }
+
     public static func remap(_ point: Vec2, crop: Rect2) -> Vec2 {
         let crop = clamped(crop)
         let width = max(crop.width, 0.001)

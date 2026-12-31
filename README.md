@@ -187,6 +187,8 @@ Export           MP4, MOV, GIF, or ProRes, including 4444 with alpha
 
 ## Tests
 
+The [feature audit and bug bash](docs/feature-audit.md) lists the fixes, regression coverage and live hardware checks that remain. See the [GIF settings](docs/spacing/gif-v17.png), [ProRes settings](docs/spacing/prores-v17.png) and [music controls](docs/spacing/music-after-v17.png).
+
 Core logic can be checked without a Mac UI:
 
 ```bash
@@ -197,8 +199,11 @@ On a Mac you can also build the app and run the export pipeline harness, which f
 
 ```bash
 xcodebuild -project Pelora.xcodeproj -scheme Pelora -configuration Debug -destination 'platform=macOS' build
-Tools/verify-pipeline.sh /tmp/pelora-harness
+zsh Tools/verify-pipeline.sh --recording "$(mktemp -d)"
+zsh Tools/verify-pipeline.sh "$(mktemp -d)"
 ```
+
+Set `PELORA_FFMPEG` and `PELORA_FFPROBE` to the executable paths if they are outside `/opt/homebrew/bin`. The recording checks use generated frames and audio without opening capture devices.
 
 On macOS, `Tools/verify-pipeline.sh --tooltips` checks the header and inspector hover areas and tooltip rendering at compact and wide editor sizes using a synthetic film.
 

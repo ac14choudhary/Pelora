@@ -1,6 +1,7 @@
 import SwiftUI
 
 extension EnvironmentValues {
+    @Entry var sliderFocusChanged: @MainActor (UUID, Bool) -> Void = { _, _ in }
     @Entry var beforeInspectorEdit: @MainActor () -> Void = {}
 }
 
@@ -13,6 +14,9 @@ struct KitSlider: View {
     var readout: String
     @State private var hovering = false
     @State private var dragging = false
+    @State private var focusID = UUID()
+    @FocusState private var focused: Bool
+    @Environment(\.sliderFocusChanged) private var sliderFocusChanged
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
@@ -59,6 +63,9 @@ struct KitSlider: View {
         }
         .frame(height: 24)
         .focusable()
+        .focused($focused)
+        .onChange(of: focused) { _, value in sliderFocusChanged(focusID, value) }
+        .onDisappear { sliderFocusChanged(focusID, false) }
         .focusEffectDisabled()
         .onMoveCommand { direction in
             guard isEnabled else { return }

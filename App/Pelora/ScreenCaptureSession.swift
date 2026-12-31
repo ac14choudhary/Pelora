@@ -50,6 +50,8 @@ final class ScreenCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
     private var followsWindow = false
     @MainActor var onStreamStopped: (() -> Void)?
     @MainActor private var stream: SCStream?
+    @MainActor var isCapturing: Bool { stream != nil }
+    @MainActor private(set) var recordedDuration: Double = 0
     private var writer: MovieWriter?
     private var clock: RecordingClock?
     let geometryBox = CaptureGeometryBox()
@@ -128,6 +130,8 @@ final class ScreenCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
                     throw RecorderError.noDisplay
                 }
                 filter = SCContentFilter(display: display, excludingApplications: excludedApps, exceptingWindows: [])
+                let bounds = CGRect(origin: .zero, size: display.frame.size)
+                guard rect.width > 1, rect.height > 1, bounds.contains(rect) else { throw RecorderError.invalidArea }
                 sourceRect = rect
                 pointSize = rect.size
                 let mapped = CaptureMapping.globalOrigin(
@@ -183,11 +187,13 @@ final class ScreenCaptureSession: NSObject, SCStreamOutput, SCStreamDelegate, @u
         let active = stream
         stream = nil
         try? await active?.stopCapture()
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume() }
+        }
         await writer?.finish(at: clock?.now() ?? 0)
-    }
-
-    var recordedDuration: Double {
-        writer?.duration ?? 0
+        recordedDuration = writer?.duration ?? 0
+        writer = nil
+        clock = nil
     }
 
     // macOS can end a shared take from Control Center. Finalize it just like

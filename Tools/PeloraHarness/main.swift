@@ -130,6 +130,8 @@ struct PeloraHarness {
         }
 
         var extras = try await extraChecks(document: reloaded, project: project, root: root)
+        extras.append(contentsOf: try await renderChecks(root: root, document: reloaded, project: project))
+        extras.append(contentsOf: try await workflowChecks(root: root, movie: screenURL, audio: micURL))
         var fresh = ProjectDocument()
         fresh.appendRecording(take)
         fresh.timeline.clips[0].sourceEnd = 0.4
@@ -254,6 +256,19 @@ struct PeloraHarness {
         try rep.representation(using: .png, properties: [:])?.write(to: poster)
         try runFFmpeg(["-y", "-loop", "1", "-i", poster.path, "-t", "1", "-r", "30",
                        "-c:v", "libx264", "-pix_fmt", "yuv420p", movie.path])
+        let clip = Clip(takeID: UUID(), sourceStart: 0, sourceEnd: 1)
+        let fallback = try await PrivacyScanner.textMasks(
+            url: movie, clip: clip, frameTime: nil, phrases: ["beacon labs"],
+            recognizeText: { image, phrases, fast in
+                guard fast else { throw HarnessError("Simulated unavailable accurate recognizer") }
+                return try VisionRedactor.regions(in: image, phrases: phrases, fast: true)
+            }, progress: { _ in }
+        )
+        let complete = ["phrase", "email"].allSatisfy { label in
+            let series = fallback.masks.filter { $0.label == label }
+            return series.contains { $0.contains(sourceTime: 0) } &&
+                series.contains { $0.contains(sourceTime: 0.99) }
+        }
         let model = AppModel(persistsPreferences: false, projectsFolder: library)
         await model.importVideos([movie])
         guard let project = model.projectURL else { throw HarnessError("privacy fixture import failed") }
@@ -279,6 +294,8 @@ struct PeloraHarness {
         let data = try Data(contentsOf: project.appendingPathComponent(ProjectPackage.manifestName))
         let privateManifest = !String(decoding: data, as: UTF8.self).lowercased().contains("beacon")
         return [
+            ["feature": "Unavailable accurate recognition retries the first frame and covers the full clip",
+             "ok": fallback.usedFallback && complete],
             ["feature": "Scan blocks export, cancels, restarts and covers a local phrase and email",
              "ok": blocked && cancelled && found, "status": scanStatus],
             ["feature": "Privacy undo, redo and reopen preserve covers without storing search terms",
@@ -803,9 +820,11 @@ struct PeloraHarness {
         try mic.prepareWriter(to: url, stereo: false)
         guard reader.startReading() else { throw HarnessError("Could not read synthetic voice") }
         var end = 0.12
+        var livePeak: Float = 0
         while let buffer = output.copyNextSampleBuffer() {
             end += Double(CMSampleBufferGetNumSamples(buffer)) / 48_000
             mic.append(buffer, at: end)
+            livePeak = max(livePeak, mic.level)
             try await Task.sleep(for: .milliseconds(5))
         }
         await mic.stop()
@@ -818,7 +837,9 @@ struct PeloraHarness {
         guard let samples = buffer.floatChannelData?[0],
               let onset = (0..<Int(buffer.frameLength)).first(where: { abs(samples[$0]) > 0.02 }) else { return false }
         let start = Double(onset) / file.processingFormat.sampleRate
-        return mic.level > 0.01 && abs(start - 0.12) < 0.01 && abs(range.end.seconds - end) < 0.01
+        let peak = (0..<Int(buffer.frameLength)).reduce(Float.zero) { max($0, abs(samples[$1])) }
+        return livePeak > 0.01 && mic.level == 0 && peak > 0.08 &&
+            abs(start - 0.12) < 0.01 && abs(range.end.seconds - end) < 0.01
     }
 
     // A container with an audio track can still be missing either source.
@@ -1064,7 +1085,7 @@ struct PeloraHarness {
         let clippedURL = root.appendingPathComponent("export-clipboard.mp4")
         try await ExportService.export(document: clipped, projectDirectory: project, to: clippedURL) { _ in }
         var clippedCheck = try await inspect(url: clippedURL, format: .mp4, aspect: .wide, expectedDuration: 2, expectedFPS: 24, expectZoom: false)
-        let pasted = NSPasteboard.general.readObjects(forClasses: [NSURL.self], options: nil) as? [URL] ?? []
+        let pasted = NSPasteboard(name: .init("Pelora.Private.Test")).readObjects(forClasses: [NSURL.self], options: nil) as? [URL] ?? []
         if !pasted.contains(where: { $0.standardizedFileURL == clippedURL.standardizedFileURL }) {
             clippedCheck["ok"] = false
             clippedCheck["reasons"] = ["export did not place the file on the clipboard"]
@@ -1694,7 +1715,7 @@ struct PeloraHarness {
 
     static func probeVideo(_ url: URL) throws -> String {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/opt/homebrew/bin/ffprobe")
+        process.executableURL = URL(fileURLWithPath: ProcessInfo.processInfo.environment["PELORA_FFPROBE"] ?? "/opt/homebrew/bin/ffprobe")
         process.arguments = ["-v", "error", "-select_streams", "v:0", "-show_entries", "stream=codec_name,profile,pix_fmt,codec_tag_string", "-of", "csv=p=0", url.path]
         let pipe = Pipe()
         process.standardOutput = pipe
@@ -2006,7 +2027,7 @@ struct PeloraHarness {
 
     static func runFFmpeg(_ arguments: [String]) throws {
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: "/opt/homebrew/bin/ffmpeg")
+        process.executableURL = URL(fileURLWithPath: ProcessInfo.processInfo.environment["PELORA_FFMPEG"] ?? "/opt/homebrew/bin/ffmpeg")
         process.arguments = arguments
         let pipe = Pipe()
         process.standardError = pipe

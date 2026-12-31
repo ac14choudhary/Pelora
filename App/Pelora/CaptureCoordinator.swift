@@ -20,11 +20,6 @@ struct RecordingOptions {
     var audioAppBundleIDs: [String] = []
 }
 
-struct FinishedTake {
-    var take: Take
-    var directory: URL
-}
-
 @MainActor
 final class CaptureCoordinator {
     private let screen = ScreenCaptureSession()
@@ -64,7 +59,7 @@ final class CaptureCoordinator {
     private let clock = RecordingClock()
     private(set) var isRecording = false
     private(set) var recordsSystemPointer = false
-    private var takeDirectory: URL?
+    private var activeFolder: RecordingFolder?
     private var options: RecordingOptions?
 
     /// Resolve all three lists from the same authorization result.
@@ -78,32 +73,40 @@ final class CaptureCoordinator {
                 && window.title?.isEmpty == false
                 && window.owningApplication?.bundleIdentifier != Bundle.main.bundleIdentifier
         }
-        return (content.displays, windows, content.applications.filter { !$0.applicationName.isEmpty })
+        var seen = Set<String>()
+        let audioApps = content.applications.filter {
+            !$0.applicationName.isEmpty && !$0.bundleIdentifier.isEmpty &&
+                $0.bundleIdentifier != Bundle.main.bundleIdentifier && seen.insert($0.bundleIdentifier).inserted
+        }
+        return (content.displays, windows, audioApps)
     }
 
     func start(_ options: RecordingOptions, into projectDirectory: URL) async throws {
+        guard activeFolder == nil else { throw RecorderError.writerFailed }
+        let folder = try RecordingFolder(in: projectDirectory)
+        activeFolder = folder
+        let directory = folder.directory
         self.options = options
-        recordsSystemPointer = false
-        let takeID = UUID()
-        let directory = projectDirectory.appendingPathComponent("takes/\(takeID.uuidString)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        takeDirectory = directory
 
         if options.countdown > 0 {
             await CountdownPresenter.run(seconds: options.countdown)
         }
 
-        clock.start()
         let screenURL = directory.appendingPathComponent("screen.mov")
         let appAudioOnly = options.systemAudio && !options.audioAppBundleIDs.isEmpty
         let systemURL = options.systemAudio && !appAudioOnly ? directory.appendingPathComponent("screen.mov") : nil
         DesktopChrome.hideIconsIfNeeded(options.hideDesktopIcons)
-        writeMarker(directory: directory, project: projectDirectory, options: options)
+        clock.start()
         do {
+            if case .device = options.target {
+                recordsSystemPointer = false
+            } else {
+                recordsSystemPointer = !cursor.prepare()
+            }
+            try writeMarker(directory: directory, options: options)
             if case .device(let uniqueID) = options.target {
                 try device.start(uniqueID: uniqueID, to: screenURL, clock: clock)
             } else {
-                recordsSystemPointer = !cursor.prepare()
                 try await screen.start(
                     showsCursor: recordsSystemPointer,
                     recorderApp: recorderApp,
@@ -140,20 +143,17 @@ final class CaptureCoordinator {
                     stereo: options.stereoMicrophone
                 )
             }
+            // Control Center may end the screen stream while camera setup is
+            // suspended, before the model has entered its recording state.
+            if !screen.isCapturing {
+                guard case .device = options.target else { throw RecorderError.writerFailed }
+            }
             isRecording = true
         } catch {
-            DesktopChrome.restoreIcons()
-            _ = cursor.stop()
-            await screen.stop()
-            await device.stop()
-            await appAudio.stop()
-            if options.camera {
-                await camera.stop()
-            }
-            if options.microphone {
-                await microphone.stop()
-            }
-            isRecording = false
+            _ = await endCapture()
+            activeFolder = nil
+            // A failed start can still leave playable frames if another input failed.
+            if !FileManager.default.fileExists(atPath: screenURL.path) { try? folder.discard() }
             throw error
         }
     }
@@ -169,7 +169,9 @@ final class CaptureCoordinator {
     var elapsed: Double { clock.now() }
     var isPaused: Bool { clock.isPaused }
 
-    func stop(name: String) async throws -> FinishedTake {
+    private func endCapture() async -> CursorTrack {
+        // Freeze every source at the stop click, before draining any writer.
+        clock.pause()
         isRecording = false
         let track = cursor.stop()
         await screen.stop()
@@ -182,38 +184,42 @@ final class CaptureCoordinator {
             await microphone.stop()
         }
         DesktopChrome.restoreIcons()
-        guard let directory = takeDirectory else { throw RecorderError.writerFailed }
-        let movie = AVURLAsset(url: directory.appendingPathComponent("screen.mov"))
-        guard let tracks = try? await movie.loadTracks(withMediaType: .video), !tracks.isEmpty else {
-            throw RecorderError.writerFailed
-        }
-        var cameraFile: String?
-        if options?.camera == true {
-            let url = directory.appendingPathComponent("camera.mov")
-            if let tracks = try? await AVURLAsset(url: url).loadTracks(withMediaType: .video), !tracks.isEmpty {
-                cameraFile = relative(url)
-            }
-        }
-        var microphoneFile: String?
-        if options?.microphone == true {
-            let url = directory.appendingPathComponent("microphone.m4a")
-            if let audio = try? await AVURLAsset(url: url).loadTracks(withMediaType: .audio).first,
-               let range = try? await audio.load(.timeRange), range.duration.seconds > 0 {
-                microphoneFile = relative(url)
-            }
-        }
+        return track
+    }
+
+    func discard() async throws {
+        guard isRecording, let folder = activeFolder else { throw RecorderError.writerFailed }
+        defer { activeFolder = nil }
+        _ = await endCapture()
+        try folder.discard()
+    }
+
+    func stop(name: String) async throws -> FinishedTake {
+        guard isRecording, let folder = activeFolder else { throw RecorderError.writerFailed }
+        defer { activeFolder = nil }
+        let track = await endCapture()
+        let directory = folder.directory
+        let screenURL = directory.appendingPathComponent("screen.mov")
+        guard await InterruptedTake.hasMedia(.video, in: screenURL) else { throw RecorderError.writerFailed }
+        let cameraURL = directory.appendingPathComponent("camera.mov")
+        let microphoneURL = directory.appendingPathComponent("microphone.m4a")
+        let cameraFile = await InterruptedTake.hasMedia(.video, in: cameraURL) ? relative(cameraURL) : nil
+        let microphoneFile = await InterruptedTake.hasMedia(.audio, in: microphoneURL) ? relative(microphoneURL) : nil
+        let systemURL = options?.audioAppBundleIDs.isEmpty == false ? directory.appendingPathComponent("system.m4a") : screenURL
+        let systemAudioFile = await InterruptedTake.hasMedia(.audio, in: systemURL) ? relative(systemURL) : nil
         let geometry = screen.geometry
         let deviceTake = if case .device = options?.target { true } else { false }
         let duration = max(clock.now(), deviceTake ? 0 : screen.recordedDuration, track.duration, 0.2)
         let take = Take(
+            id: folder.id,
             name: name,
             duration: duration,
             pixelWidth: deviceTake ? device.pixelWidth : geometry.pixelWidth,
             pixelHeight: deviceTake ? device.pixelHeight : geometry.pixelHeight,
-            screenFile: relative(directory.appendingPathComponent("screen.mov")),
+            screenFile: relative(screenURL),
             cameraFile: cameraFile,
             microphoneFile: microphoneFile,
-            systemAudioFile: systemAudioPath(directory: directory),
+            systemAudioFile: systemAudioFile,
             cursor: track,
             systemPointerInVideo: recordsSystemPointer
         )
@@ -221,30 +227,20 @@ final class CaptureCoordinator {
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(track)
         try data.write(to: directory.appendingPathComponent("cursor.json"), options: .atomic)
-        try? FileManager.default.removeItem(at: directory.appendingPathComponent("in-progress.json"))
         return FinishedTake(take: take, directory: directory)
     }
 
     var microphoneLevel: Float { microphone.level }
 
-    private func writeMarker(directory: URL, project: URL, options: RecordingOptions) {
-        let marker: [String: Any] = [
-            "project": project.path,
+    private func writeMarker(directory: URL, options: RecordingOptions) throws {
+        let marker = [
+            "systemPointerInVideo": recordsSystemPointer,
             "camera": options.camera,
             "microphone": options.microphone,
             "systemAudio": options.systemAudio
         ]
-        if let data = try? JSONSerialization.data(withJSONObject: marker) {
-            try? data.write(to: directory.appendingPathComponent("in-progress.json"), options: .atomic)
-        }
-    }
-
-    private func systemAudioPath(directory: URL) -> String? {
-        guard options?.systemAudio == true else { return nil }
-        if let ids = options?.audioAppBundleIDs, !ids.isEmpty {
-            return relative(directory.appendingPathComponent("system.m4a"))
-        }
-        return relative(directory.appendingPathComponent("screen.mov"))
+        let data = try JSONEncoder().encode(marker)
+        try data.write(to: directory.appendingPathComponent(InterruptedTake.markerName), options: .atomic)
     }
 
     private func relative(_ url: URL) -> String {

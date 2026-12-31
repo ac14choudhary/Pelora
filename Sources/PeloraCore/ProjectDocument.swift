@@ -96,11 +96,28 @@ public struct ProjectDocument: Equatable, Sendable, Codable {
         zooms.append(contentsOf: ZoomEngine.generate(takeID: takeID, track: take.cursor, settings: zoomSettings, duration: take.duration))
     }
 
-    public func webcamLayout(atOutputTime time: Double) -> WebcamLayout {
-        if let layout = layouts.first(where: { time >= $0.outputStart && time <= $0.outputEnd }) {
-            return layout.webcam
+    /// The most recently placed layout is also the topmost timeline block.
+    public func layout(atOutputTime time: Double) -> LayoutSegment? {
+        layouts.last { time >= $0.outputStart && time < $0.outputEnd }
+    }
+
+    public mutating func setLayoutBoundary(_ id: UUID, _ field: WritableKeyPath<LayoutSegment, Double>, to time: Double) {
+        let duration = timeline.outputDuration
+        guard duration > 0, let i = layouts.firstIndex(where: { $0.id == id }) else { return }
+        var layout = layouts[i]
+        let minimum = min(0.05, duration)
+        if field == \.outputStart {
+            layout.outputEnd = MathSupport.clamp(layout.outputEnd, minimum, duration)
+            layout.outputStart = MathSupport.clamp(time, 0, layout.outputEnd - minimum)
+        } else {
+            layout.outputStart = MathSupport.clamp(layout.outputStart, 0, duration - minimum)
+            layout.outputEnd = MathSupport.clamp(time, layout.outputStart + minimum, duration)
         }
-        return style.webcam
+        layouts[i] = layout
+    }
+
+    public func webcamLayout(atOutputTime time: Double) -> WebcamLayout {
+        layout(atOutputTime: time)?.webcam ?? style.webcam
     }
 
     public func showsCamera(for take: Take, atOutputTime time: Double) -> Bool {
@@ -111,19 +128,11 @@ public struct ProjectDocument: Equatable, Sendable, Codable {
     }
 
     public func cameraStage(atOutputTime time: Double) -> CameraStage {
-        if let layout = layouts.first(where: { time >= $0.outputStart && time <= $0.outputEnd }),
-           let stage = layout.stage {
-            return stage
-        }
-        return resolvedFinish.cameraStage
+        layout(atOutputTime: time)?.stage ?? resolvedFinish.cameraStage
     }
 
     public func splitAxis(atOutputTime time: Double) -> SplitAxis {
-        if let layout = layouts.first(where: { time >= $0.outputStart && time <= $0.outputEnd }),
-           let axis = layout.splitAxis {
-            return axis
-        }
-        return resolvedFinish.splitAxis
+        layout(atOutputTime: time)?.splitAxis ?? resolvedFinish.splitAxis
     }
 
     public static func encode(_ document: ProjectDocument) throws -> Data {
@@ -148,7 +157,9 @@ public enum ProjectPackage {
 
     public static func read(from directory: URL) throws -> ProjectDocument {
         let data = try Data(contentsOf: directory.appendingPathComponent(manifestName))
-        return try ProjectDocument.decode(data)
+        let film = try ProjectDocument.decode(data)
+        try validate(film, in: directory)
+        return film
     }
 }
 

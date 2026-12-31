@@ -1,10 +1,74 @@
 import AppKit
 import AVFoundation
 import AVFAudio
+import Darwin
 import Foundation
 import ImageIO
 import PeloraCore
 import UniformTypeIdentifiers
+
+private enum RenderError: LocalizedError {
+    case unsafeDestination, changedDestination, missingFrame(Double)
+
+    var errorDescription: String? {
+        switch self {
+        case .unsafeDestination:
+            return "Choose a regular file outside a Pelora project. Folders and links cannot be replaced."
+        case .changedDestination:
+            return "The destination changed during export. Choose a new file and try again."
+        case .missingFrame(let seconds):
+            return String(format: "Couldn’t render the frame at %.2f seconds. Check the source files and try again.", seconds)
+        }
+    }
+}
+
+/// Stage on the destination volume, so publication is a single atomic rename.
+/// Never remove a user-chosen path or assume a sibling name is available.
+private struct RenderDestination {
+    let folder: URL
+    let target: URL
+    private let original: stat?
+
+    init(_ url: URL, project: URL) throws {
+        guard url.isFileURL else { throw RenderError.unsafeDestination }
+        let parent = url.deletingLastPathComponent().resolvingSymlinksInPath()
+        var relation = FileManager.URLRelationship.other
+        try FileManager.default.getRelationship(&relation, ofDirectoryAt: project.resolvingSymlinksInPath(), toItemAt: parent)
+        guard relation == .other, !parent.pathComponents.contains(where: { $0.lowercased().hasSuffix(".pelora") }),
+              url.pathExtension.lowercased() != "pelora" else { throw RenderError.unsafeDestination }
+        target = parent.appendingPathComponent(url.lastPathComponent, isDirectory: false)
+        original = try Self.existingFile(target)
+        folder = parent.appendingPathComponent(".pelora-export-\(UUID())", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
+                                                attributes: [.posixPermissions: 0o700])
+    }
+
+    private static func existingFile(_ url: URL) throws -> stat? {
+        var info = stat()
+        guard lstat(url.path, &info) == 0 else {
+            if errno == ENOENT { return nil }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        guard info.st_mode & S_IFMT == S_IFREG else { throw RenderError.unsafeDestination }
+        return info
+    }
+
+    func publish(_ completed: URL) throws {
+        if let original {
+            guard let current = try Self.existingFile(target),
+                  current.st_ino == original.st_ino, current.st_dev == original.st_dev,
+                  current.st_ctimespec.tv_sec == original.st_ctimespec.tv_sec,
+                  current.st_ctimespec.tv_nsec == original.st_ctimespec.tv_nsec else {
+                throw RenderError.changedDestination
+            }
+        }
+        let flags = original == nil ? UInt32(RENAME_EXCL) : 0
+        guard renamex_np(completed.path, target.path, flags) == 0 else {
+            if errno == EEXIST { throw RenderError.changedDestination }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+    }
+}
 
 private final class ExportFramePump: @unchecked Sendable {
     private let document: ProjectDocument
@@ -17,7 +81,6 @@ private final class ExportFramePump: @unchecked Sendable {
     private let progress: @Sendable (Double) -> Void
     private let sampler: MediaSampler
     private var index = 0
-    private var lastBuffer: CVPixelBuffer?
     private var finished = false
 
     init(
@@ -48,30 +111,23 @@ private final class ExportFramePump: @unchecked Sendable {
             if index >= frameCount {
                 finished = true
                 input.markAsFinished()
-                if lastBuffer == nil {
-                    continuation.resume(throwing: RecorderError.writerFailed)
-                } else {
-                    continuation.resume()
-                }
+                continuation.resume()
                 return
             }
             let time = Double(index) / Double(fps)
-            let buffer: CVPixelBuffer?
-            if let image = ExportService.renderFrame(
-                document: document,
-                projectDirectory: projectDirectory,
-                time: time,
-                canvas: canvas,
-                sampler: sampler
-            ) {
-                buffer = ExportService.pixelBuffer(from: image, width: Int(canvas.width), height: Int(canvas.height))
-            } else {
-                buffer = lastBuffer
+            let buffer = autoreleasepool { () -> CVPixelBuffer? in
+                guard let image = ExportService.renderFrame(
+                    document: document, projectDirectory: projectDirectory,
+                    time: time, canvas: canvas, sampler: sampler
+                ) else { return nil }
+                return ExportService.pixelBuffer(from: image, width: Int(canvas.width), height: Int(canvas.height))
             }
-            if let buffer {
-                lastBuffer = buffer
-                let pts = CMTime(value: CMTimeValue(index), timescale: CMTimeScale(fps))
-                adaptor.append(buffer, withPresentationTime: pts)
+            let pts = CMTime(value: CMTimeValue(index), timescale: CMTimeScale(fps))
+            guard let buffer, adaptor.append(buffer, withPresentationTime: pts) else {
+                finished = true
+                input.markAsFinished()
+                continuation.resume(throwing: RenderError.missingFrame(time))
+                return
             }
             index += 1
             let value = Double(index) / Double(frameCount)
@@ -92,21 +148,31 @@ enum ExportService {
         to destination: URL,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws {
+        try Task.checkCancellation()
+        let output = try RenderDestination(destination, project: projectDirectory)
+        defer { try? FileManager.default.removeItem(at: output.folder) }
+        let staged = output.folder.appendingPathComponent("result." + document.export.format.fileExtension)
         let canvas = document.export.canvas(aspect: document.style.aspect)
         let size = CGSize(width: canvas.width, height: canvas.height)
         switch document.export.format {
         case .gif:
-            try await exportGIF(document: document, projectDirectory: projectDirectory, canvas: size, to: destination, progress: progress)
+            try await exportGIF(document: document, projectDirectory: projectDirectory, canvas: size, to: staged, progress: progress)
         case .mp4, .mov, .prores:
-            try await exportMovie(document: document, projectDirectory: projectDirectory, canvas: size, to: destination, progress: progress)
+            try await exportMovie(document: document, projectDirectory: projectDirectory, canvas: size, to: staged, progress: progress)
         }
+        try Task.checkCancellation()
+        try output.publish(staged)
         if document.export.copyToClipboard {
             copyToClipboard(destination)
         }
     }
 
     static func copyToClipboard(_ url: URL) {
+        #if PELORA_HARNESS
+        let pasteboard = NSPasteboard(name: .init("Pelora.Private.Test"))
+        #else
         let pasteboard = NSPasteboard.general
+        #endif
         pasteboard.clearContents()
         pasteboard.writeObjects([url as NSURL])
     }
@@ -118,8 +184,7 @@ enum ExportService {
         to destination: URL,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws {
-        let silentURL = destination.deletingPathExtension().appendingPathExtension("video-only.mov")
-        try? FileManager.default.removeItem(at: silentURL)
+        let silentURL = destination.deletingLastPathComponent().appendingPathComponent("video.mov")
         try await writeRenderedVideo(
             document: document,
             projectDirectory: projectDirectory,
@@ -134,7 +199,6 @@ enum ExportService {
             destination: destination,
             fileType: document.export.format == .mp4 ? .mp4 : .mov
         )
-        try? FileManager.default.removeItem(at: silentURL)
     }
 
     private static func writeRenderedVideo(
@@ -174,6 +238,7 @@ enum ExportService {
         }
         let input = AVAssetWriterInput(mediaType: .video, outputSettings: videoSettings)
         input.expectsMediaDataInRealTime = false
+        guard writer.canAdd(input) else { throw RecorderError.writerFailed }
         writer.add(input)
         let adaptor = AVAssetWriterInputPixelBufferAdaptor(
             assetWriterInput: input,
@@ -183,7 +248,7 @@ enum ExportService {
                 kCVPixelBufferHeightKey as String: Int(canvas.height)
             ]
         )
-        writer.startWriting()
+        guard writer.startWriting() else { throw writer.error ?? RecorderError.writerFailed }
         writer.startSession(atSourceTime: .zero)
         guard writer.status == .writing else {
             throw writer.error ?? RecorderError.writerFailed
@@ -201,10 +266,16 @@ enum ExportService {
             progress: progress
         )
         let queue = DispatchQueue(label: "pelora.export.frames")
-        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            input.requestMediaDataWhenReady(on: queue) {
-                pump.push(continuation: continuation)
+        do {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+                input.requestMediaDataWhenReady(on: queue) {
+                    pump.push(continuation: continuation)
+                }
             }
+            try Task.checkCancellation()
+        } catch {
+            if writer.status == .writing { writer.cancelWriting() }
+            throw writer.error ?? error
         }
         await AssetWriterSupport.finish(writer)
         if writer.status != .completed {
@@ -235,8 +306,8 @@ enum ExportService {
         let screenURL = projectDirectory.appendingPathComponent(take.screenFile)
         let camera: CGImage?
         if document.showsCamera(for: take, atOutputTime: time), let cameraFile = take.cameraFile {
-            let delay = document.resolvedFinish.cameraDelay
-            camera = sampler.image(at: max(0, moment.sourceTime - delay), url: projectDirectory.appendingPathComponent(cameraFile))
+            let cameraTime = FrameComposer.cameraSourceTime(for: moment.sourceTime, delay: document.resolvedFinish.cameraDelay)
+            camera = sampler.image(at: cameraTime, url: projectDirectory.appendingPathComponent(cameraFile))
         } else {
             camera = nil
         }
@@ -292,45 +363,31 @@ enum ExportService {
         guard let videoTrack = try await videoAsset.loadTracks(withMediaType: .video).first else {
             throw RecorderError.writerFailed
         }
-        let compositionVideo = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
+        guard let compositionVideo = composition.addMutableTrack(withMediaType: .video, preferredTrackID: kCMPersistentTrackID_Invalid)
+        else { throw RecorderError.writerFailed }
         let videoDuration = try await videoAsset.load(.duration)
-        try compositionVideo?.insertTimeRange(CMTimeRange(start: .zero, duration: videoDuration), of: videoTrack, at: .zero)
+        try compositionVideo.insertTimeRange(CMTimeRange(start: .zero, duration: videoDuration), of: videoTrack, at: .zero)
 
-        let profile = document.export.proresProfile
-        let preserveProfile = document.export.format == .prores && (profile == .lt || profile == .hq)
-        let audio = preserveProfile ? AVMutableComposition() : composition
+        // Passthrough preserves the encoded H.264 bitrate, ProRes profile and
+        // alpha. It ignores audioMix, so render only the soundtrack first.
+        let directory = destination.deletingLastPathComponent()
+        let audio = AVMutableComposition()
         let mix = try await addSoundtrack(to: audio, document: document, projectDirectory: projectDirectory,
-                                          videoDuration: videoDuration)
-
-        let preset: String
-        var temporaryAudio: URL?
-        defer { if let temporaryAudio { try? FileManager.default.removeItem(at: temporaryAudio) } }
-        if preserveProfile {
-            // The ProRes 422 preset converts LT and HQ to standard 422. Passthrough
-            // preserves the original compressed samples, but ignores an audio mix.
-            // Render just that mix to PCM first, then copy both streams unchanged.
-            if let mix, try await audio.load(.duration) > .zero {
-                let url = videoURL.deletingLastPathComponent().appendingPathComponent("\(UUID()).mov")
-                temporaryAudio = url
-                try await exportComposition(audio, mix: mix, preset: AVAssetExportPresetAppleProRes422LPCM,
-                                            destination: url, fileType: .mov)
-                let asset = AVURLAsset(url: url)
-                guard let track = try await asset.loadTracks(withMediaType: .audio).first,
-                      let target = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
-                else { throw RecorderError.writerFailed }
-                let range = CMTimeRangeGetIntersection(try await track.load(.timeRange),
-                                                       otherRange: CMTimeRange(start: .zero, duration: videoDuration))
-                try target.insertTimeRange(range, of: track, at: range.start)
-            }
-            preset = AVAssetExportPresetPassthrough
-        } else if document.export.format == .prores {
-            preset = profile == .fourFourFour ? AVAssetExportPresetAppleProRes4444LPCM : AVAssetExportPresetAppleProRes422LPCM
-        } else {
-            preset = AVAssetExportPresetHighestQuality
+                                          videoDuration: videoDuration, clickDirectory: directory)
+        if let mix, try await audio.load(.duration) > .zero {
+            let pcm = document.export.format == .prores
+            let url = directory.appendingPathComponent(pcm ? "audio.mov" : "audio.m4a")
+            let preset = pcm ? AVAssetExportPresetAppleProRes422LPCM : AVAssetExportPresetAppleM4A
+            try await exportComposition(audio, mix: mix, preset: preset, destination: url, fileType: pcm ? .mov : .m4a)
+            let asset = AVURLAsset(url: url)
+            guard let track = try await asset.loadTracks(withMediaType: .audio).first,
+                  let target = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+            else { throw RecorderError.writerFailed }
+            let range = CMTimeRangeGetIntersection(try await track.load(.timeRange),
+                                                   otherRange: CMTimeRange(start: .zero, duration: videoDuration))
+            try target.insertTimeRange(range, of: track, at: range.start)
         }
-
-        try? FileManager.default.removeItem(at: destination)
-        try await exportComposition(composition, mix: preserveProfile ? nil : mix, preset: preset,
+        try await exportComposition(composition, mix: nil, preset: AVAssetExportPresetPassthrough,
                                     destination: destination, fileType: fileType)
     }
 
@@ -355,19 +412,44 @@ enum ExportService {
         }
     }
 
+    // AVComposition reads source files lazily. A preview's private click
+    // sample must survive until its last player item has been released.
+    fileprivate final class ClickFiles: Sendable {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Pelora-\(UUID())", isDirectory: true)
+
+        init() throws {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false,
+                                                    attributes: [.posixPermissions: 0o700])
+        }
+
+        deinit { try? FileManager.default.removeItem(at: directory) }
+    }
+
+    private final class PreviewItem: AVPlayerItem {
+        let files: ClickFiles?
+
+        init(composition: AVComposition, files: ClickFiles?) {
+            self.files = files
+            super.init(asset: composition, automaticallyLoadedAssetKeys: nil)
+        }
+    }
+
     // AVFoundation finishes building this mix off the main thread. Only the
     // player owns it after publication and no track is mutated during playback.
     final class Soundtrack: @unchecked Sendable {
         let composition: AVComposition
         let mix: AVAudioMix
 
-        init(composition: AVComposition, mix: AVAudioMix) {
+        private let files: ClickFiles?
+
+        fileprivate init(composition: AVComposition, mix: AVAudioMix, files: ClickFiles?) {
+            self.files = files
             self.composition = composition
             self.mix = mix
         }
 
         @MainActor func playerItem() -> AVPlayerItem {
-            let item = AVPlayerItem(asset: composition)
+            let item = PreviewItem(composition: composition, files: files)
             item.audioMix = mix
             item.audioTimePitchAlgorithm = .spectral
             return item
@@ -377,18 +459,19 @@ enum ExportService {
     static func previewSoundtrack(document: ProjectDocument, projectDirectory: URL) async throws -> Soundtrack? {
         let composition = AVMutableComposition()
         let duration = CMTime(seconds: document.timeline.outputDuration, preferredTimescale: 60_000)
-        guard let mix = try await addSoundtrack(to: composition, document: document,
-                                                projectDirectory: projectDirectory, videoDuration: duration) else { return nil }
+        let files = document.resolvedFinish.clickSounds ? try ClickFiles() : nil
+        guard let mix = try await addSoundtrack(to: composition, document: document, projectDirectory: projectDirectory,
+                                                videoDuration: duration, clickDirectory: files?.directory) else { return nil }
         // A silent last clip must still play to its end.
         let end = try await composition.load(.duration)
         if end < duration {
             composition.insertEmptyTimeRange(CMTimeRange(start: end, end: duration))
         }
-        return Soundtrack(composition: composition, mix: mix)
+        return Soundtrack(composition: composition, mix: mix, files: files)
     }
 
     private static func addSoundtrack(to composition: AVMutableComposition, document: ProjectDocument,
-                                      projectDirectory: URL, videoDuration: CMTime) async throws -> AVAudioMix? {
+                                      projectDirectory: URL, videoDuration: CMTime, clickDirectory: URL?) async throws -> AVAudioMix? {
         let finish = document.resolvedFinish
         var cursor = CMTime.zero
         var mixParameters: [AVMutableAudioMixInputParameters] = []
@@ -397,8 +480,8 @@ enum ExportService {
             try Task.checkCancellation()
             guard let take = document.take(id: clip.takeID) else { continue }
             let sourceRange = CMTimeRange(
-                start: CMTime(seconds: clip.sourceStart, preferredTimescale: 600),
-                duration: CMTime(seconds: clip.sourceDuration, preferredTimescale: 600)
+                start: CMTime(seconds: clip.sourceStart, preferredTimescale: 60_000),
+                duration: CMTime(seconds: clip.sourceDuration, preferredTimescale: 60_000)
             )
             if let params = try await insertAudio(
                 from: projectDirectory.appendingPathComponent(take.screenFile),
@@ -459,7 +542,7 @@ enum ExportService {
                     }
                 }
             }
-            cursor = CMTimeAdd(cursor, CMTime(seconds: clip.outputDuration, preferredTimescale: 600))
+            cursor = CMTimeAdd(cursor, CMTime(seconds: clip.outputDuration, preferredTimescale: 60_000))
         }
 
         if let music = finish.musicFile {
@@ -471,8 +554,9 @@ enum ExportService {
                 mixParameters: &mixParameters
             )
         }
-        if finish.clickSounds {
-            try await insertClickSounds(document: document, into: composition, mixParameters: &mixParameters)
+        if finish.clickSounds, let clickDirectory {
+            try await insertClickSounds(document: document, into: composition, mixParameters: &mixParameters,
+                                         directory: clickDirectory, duration: videoDuration)
         }
 
         guard !mixParameters.isEmpty else { return nil }
@@ -503,7 +587,7 @@ enum ExportService {
         }
         try compositionTrack.insertTimeRange(clipped, of: track, at: start)
         let inserted = CMTimeRange(start: start, duration: clipped.duration)
-        if abs(speed - 1) > 0.01 {
+        if speed != 1 {
             let scaled = CMTimeMultiplyByFloat64(clipped.duration, multiplier: 1 / max(speed, 0.05))
             compositionTrack.scaleTimeRange(inserted, toDuration: scaled)
         }
@@ -519,34 +603,34 @@ enum ExportService {
         to destination: URL,
         progress: @escaping @Sendable (Double) -> Void
     ) async throws {
-        let fpsCap = document.export.quality == .draft ? 10 : 15
-        let fps = min(max(document.export.fps, 8), fpsCap)
-        let duration = max(document.timeline.outputDuration, 0.2)
-        // GIF delays are stored in hundredths of a second.
-        let delay = max(0.02, (100.0 / Double(fps)).rounded() / 100.0)
-        let frameCount = max(Int((duration / delay).rounded()), 1)
-        try? FileManager.default.removeItem(at: destination)
+        let fps = document.export.gifFrameRate
+        let duration = max(document.timeline.outputDuration, 0.02)
+        let frameCount = max(Int((duration * Double(fps)).rounded()), 1)
+        // GIF stores centiseconds. Round cumulative boundaries, not each delay,
+        // so 15 fps alternates 6/7 ticks and cannot drift over a long recording.
+        let ticks = (duration * 100).rounded()
         guard let destinationRef = CGImageDestinationCreateWithURL(destination as CFURL, UTType.gif.identifier as CFString, frameCount, nil) else {
             throw RecorderError.writerFailed
         }
         let gifProperties = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: max(0, min(65535, document.export.gifRepeats))]] as CFDictionary
         CGImageDestinationSetProperties(destinationRef, gifProperties)
-        let frameProperties = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: delay]] as CFDictionary
         let sampler = await exportSampler(document, projectDirectory)
         let gifSize = document.export.gifSize(for: canvas)
-        var lastImage: CGImage?
-        var wrote = 0
+        var start = 0.0
         for index in 0..<frameCount {
-            let time = min(Double(index) * delay, max(duration - delay, 0))
-            let image = renderFrame(document: document, projectDirectory: projectDirectory, time: time, canvas: gifSize, sampler: sampler) ?? lastImage
-            if let image {
-                lastImage = image
-                CGImageDestinationAddImage(destinationRef, image, frameProperties)
-                wrote += 1
+            try Task.checkCancellation()
+            let end = (Double(index + 1) * ticks / Double(frameCount)).rounded()
+            let delay = (end - start) / 100
+            let properties = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: delay]] as CFDictionary
+            try autoreleasepool {
+                guard let image = renderFrame(document: document, projectDirectory: projectDirectory, time: start / 100,
+                                              canvas: gifSize, sampler: sampler) else { throw RenderError.missingFrame(start / 100) }
+                CGImageDestinationAddImage(destinationRef, image, properties)
             }
+            start = end
             progress(Double(index + 1) / Double(frameCount))
         }
-        if wrote == 0 || !CGImageDestinationFinalize(destinationRef) {
+        if !CGImageDestinationFinalize(destinationRef) {
             throw RecorderError.writerFailed
         }
     }
@@ -611,9 +695,26 @@ enum ExportService {
     private static func insertClickSounds(
         document: ProjectDocument,
         into composition: AVMutableComposition,
-        mixParameters: inout [AVMutableAudioMixInputParameters]
+        mixParameters: inout [AVMutableAudioMixInputParameters],
+        directory: URL,
+        duration: CMTime
     ) async throws {
-        let clickURL = FileManager.default.temporaryDirectory.appendingPathComponent("pelora-click.caf")
+        // Each occurrence has its own trim and speed. Mapping the whole take to
+        // its *first* matching clip duplicated clicks and lost repeated edits.
+        var times: [CMTime] = []
+        var offset = 0.0
+        for clip in document.timeline.clips {
+            defer { offset += clip.outputDuration }
+            guard let take = document.take(id: clip.takeID) else { continue }
+            for click in take.cursor.clicks where click.isDown && click.time >= clip.sourceStart && click.time < clip.sourceEnd {
+                let output = offset + (click.time - clip.sourceStart) / max(clip.speed, 0.05)
+                let time = CMTime(seconds: output, preferredTimescale: 48_000)
+                if time < duration { times.append(time) }
+            }
+        }
+        guard !times.isEmpty else { return }
+        times.sort()
+        let clickURL = directory.appendingPathComponent("click.caf")
         try writeClick(to: clickURL)
         let asset = AVURLAsset(url: clickURL)
         guard let track = try await asset.loadTracks(withMediaType: .audio).first else { return }
@@ -621,13 +722,11 @@ enum ExportService {
         guard let compositionTrack = composition.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
             return
         }
-        for clip in document.timeline.clips {
-            guard let take = document.take(id: clip.takeID) else { continue }
-            for click in take.cursor.clicks where click.isDown {
-                guard let output = document.timeline.outputTime(takeID: take.id, sourceTime: click.time) else { continue }
-                let at = CMTime(seconds: output, preferredTimescale: 600)
-                try? compositionTrack.insertTimeRange(CMTimeRange(start: .zero, duration: clickDuration), of: track, at: at)
-            }
+        for index in times.indices {
+            let next = index + 1 < times.count ? times[index + 1] : duration
+            let length = min(clickDuration, next - times[index])
+            guard length > .zero else { continue }
+            try compositionTrack.insertTimeRange(CMTimeRange(start: .zero, duration: length), of: track, at: times[index])
         }
         let params = AVMutableAudioMixInputParameters(track: compositionTrack)
         params.setVolume(0.35, at: .zero)
@@ -637,7 +736,6 @@ enum ExportService {
     private static func writeClick(to url: URL) throws {
         let sampleRate = 48_000.0
         let frames = 2_400
-        try? FileManager.default.removeItem(at: url)
         guard let format = AVAudioFormat(standardFormatWithSampleRate: sampleRate, channels: 1),
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(frames)),
               let channel = buffer.floatChannelData?[0] else {

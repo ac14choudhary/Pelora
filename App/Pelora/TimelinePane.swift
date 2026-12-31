@@ -128,7 +128,7 @@ struct TimelinePane: View {
                     label: "\(index + 1) · \(model.document.take(id: clip.takeID)?.name ?? "Clip")"
                 )
             }
-            ForEach(model.document.resolvedFinish.flags, id: \.self) { flag in
+            ForEach(Array(model.document.resolvedFinish.flags.enumerated()), id: \.offset) { _, flag in
                 flagMark(flag)
             }
             playheadMark
@@ -145,6 +145,7 @@ struct TimelinePane: View {
                         help: "Preview this zoom and edit its camera movement."
                     ) { model.selectZoom(zoom.id, in: span) }
                     .opacity(zoom.enabled && (!zoom.generated || model.document.zoomSettings.enabled) ? 1 : 0.42)
+                    .zIndex(zoom.generated ? 0 : 1)
                 }
             }
             playheadMark
@@ -155,7 +156,7 @@ struct TimelinePane: View {
                 ForEach(model.document.layouts) { layout in
                     block(
                         start: layout.outputStart,
-                        duration: max(layout.outputEnd - layout.outputStart, 0.05),
+                        duration: max(layout.outputEnd - layout.outputStart, 0),
                         label: layout.stage?.label ?? "Camera",
                         selected: model.selectedLayoutID == layout.id,
                         help: "Preview and edit this camera layout."
@@ -244,9 +245,10 @@ struct TimelinePane: View {
                 .fill(PeloraTheme.clayInk)
                 .frame(width: 2, height: 28)
                 .offset(x: proxy.size.width * model.playhead / total)
-                .allowsHitTesting(false)
-                .accessibilityHidden(true)
         }
+        .zIndex(2)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private func clipBlock(start: Double, clip: Clip, label: String) -> some View {
@@ -323,8 +325,9 @@ struct TimelinePane: View {
                 .fill(PeloraTheme.clay)
                 .frame(width: 2, height: 22)
                 .offset(x: proxy.size.width * time / total, y: 3)
-                .allowsHitTesting(false)
         }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
     }
 
     private func block(start: Double, duration: Double, label: String, selected: Bool,

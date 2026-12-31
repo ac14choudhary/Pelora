@@ -100,6 +100,18 @@ public struct OutputSpan: Equatable, Sendable {
 public struct Timeline: Equatable, Sendable, Codable {
     public var clips: [Clip]
 
+    // Only populated during a ProjectDocument edit. A cut may split the same
+    // source range in several repeated clips, each with distinct settings.
+    private enum CodingKeys: String, CodingKey { case clips }
+    var splitOrigins: [UUID: UUID]?
+
+    mutating func newPieceID(of clip: Clip) -> UUID {
+        let id = UUID()
+        let origin = splitOrigins?[clip.id] ?? clip.id
+        splitOrigins?[id] = origin
+        return id
+    }
+
     public init(clips: [Clip] = []) {
         self.clips = clips
     }
@@ -109,7 +121,7 @@ public struct Timeline: Equatable, Sendable, Codable {
     }
 
     public func outputStart(ofClipAt index: Int) -> Double {
-        clips.prefix(index).reduce(0) { $0 + $1.outputDuration }
+        clips.prefix(max(index, 0)).reduce(0) { $0 + $1.outputDuration }
     }
 
     public func locate(outputTime: Double) -> LocatedMoment? {
@@ -138,7 +150,7 @@ public struct Timeline: Equatable, Sendable, Codable {
     public func outputTime(takeID: UUID, sourceTime: Double) -> Double? {
         var cursor = 0.0
         for clip in clips {
-            if clip.takeID == takeID && sourceTime >= clip.sourceStart && sourceTime <= clip.sourceEnd {
+            if clip.takeID == takeID && sourceTime >= clip.sourceStart && sourceTime < clip.sourceEnd {
                 let local = (sourceTime - clip.sourceStart) / max(clip.speed, 0.05)
                 return cursor + local
             }
@@ -171,20 +183,20 @@ public struct Timeline: Equatable, Sendable, Codable {
     }
 
     public mutating func appendTake(_ take: Take) {
-        clips.append(
-            Clip(takeID: take.id, sourceStart: 0, sourceEnd: max(take.duration, 0.05))
-        )
+        guard take.duration > 0, take.duration.isFinite else { return }
+        clips.append(Clip(takeID: take.id, sourceStart: 0, sourceEnd: take.duration))
     }
 
     public mutating func trim(clipID: UUID, sourceStart: Double? = nil, sourceEnd: Double? = nil, takeDuration: Double) {
         guard let index = clips.firstIndex(where: { $0.id == clipID }) else { return }
+        guard takeDuration > 0 else { return }
         var clip = clips[index]
-        if let sourceStart {
-            clip.sourceStart = MathSupport.clamp(sourceStart, 0, clip.sourceEnd - 0.05)
-        }
-        if let sourceEnd {
-            clip.sourceEnd = MathSupport.clamp(sourceEnd, clip.sourceStart + 0.05, takeDuration)
-        }
+        // Short recordings and pieces left by a transcript cut can be shorter
+        // than the normal handle spacing. Never extend one past its source.
+        let minimum = min(0.05, takeDuration, clip.sourceDuration)
+        let limit = sourceStart != nil && sourceEnd != nil ? takeDuration : min(takeDuration, clip.sourceEnd)
+        clip.sourceStart = MathSupport.clamp(sourceStart ?? clip.sourceStart, 0, max(0, limit - minimum))
+        clip.sourceEnd = MathSupport.clamp(sourceEnd ?? clip.sourceEnd, clip.sourceStart + minimum, takeDuration)
         clips[index] = clip
     }
 
@@ -197,7 +209,7 @@ public struct Timeline: Equatable, Sendable, Codable {
         var left = clip
         left.sourceEnd = source
         var right = clip
-        right.id = UUID()
+        right.id = newPieceID(of: clip)
         right.sourceStart = source
         clips[moment.clipIndex] = left
         clips.insert(right, at: moment.clipIndex + 1)
@@ -233,16 +245,19 @@ public struct Timeline: Equatable, Sendable, Codable {
                 next.append(clip)
                 continue
             }
-            if start > clip.sourceStart + 0.04 {
+            // Preserve even a single retained frame. The first surviving piece
+            // retains selection and its per-clip settings.
+            let keepLeft = start > clip.sourceStart + 0.000_001
+            if keepLeft {
                 var left = clip
-                left.sourceEnd = min(start, clip.sourceEnd)
-                if left.sourceDuration > 0.04 { next.append(left) }
+                left.sourceEnd = start
+                next.append(left)
             }
-            if end < clip.sourceEnd - 0.04 {
+            if end < clip.sourceEnd - 0.000_001 {
                 var right = clip
-                right.id = UUID()
-                right.sourceStart = max(end, clip.sourceStart)
-                if right.sourceDuration > 0.04 { next.append(right) }
+                if keepLeft { right.id = newPieceID(of: clip) }
+                right.sourceStart = end
+                next.append(right)
             }
         }
         clips = next

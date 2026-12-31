@@ -10,7 +10,9 @@ extension AppModel {
 
     func stepFrame(_ direction: Int) {
         guard !busy, workspace == .editor else { return }
-        seek(to: playhead + Double(direction) / Double(max(1, document.export.fps)))
+        let spec = document.export
+        let fps = spec.format == .gif ? spec.gifFrameRate : spec.fps
+        seek(to: playhead + Double(direction) / Double(max(1, fps)))
     }
 
     func copyClipSettings(_ clip: Clip) {

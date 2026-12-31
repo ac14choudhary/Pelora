@@ -8,9 +8,13 @@ enum PrivacyScanner {
     #endif
     static func textMasks(
         url: URL, clip: Clip, frameTime: Double?, phrases: [String],
+        recognizeText: @Sendable (CGImage, [String], Bool) throws -> [DetectedRegion] = {
+            try VisionRedactor.regions(in: $0, phrases: $1, fast: $2)
+        },
         progress: @MainActor @Sendable (Double) -> Void
-    ) async throws -> [MaskRegion] {
+    ) async throws -> (masks: [MaskRegion], usedFallback: Bool) {
         let sampler = MediaSampler()
+        var fallback = false
         let step = 0.35
         var time = frameTime ?? clip.sourceStart
         var samples: [RegionSample] = []
@@ -21,7 +25,16 @@ enum PrivacyScanner {
                     guard let image = sampler.image(at: time, url: url) else {
                         throw CocoaError(.fileReadCorruptFile)
                     }
-                    return try VisionRedactor.regions(in: image, phrases: phrases)
+                    do {
+                        return try recognizeText(image, phrases, fallback)
+                    } catch where !fallback {
+                        // The accurate model can fail to load for the entire
+                        // process. Retry this exact frame with local fast OCR
+                        // and use the same engine for the rest of this scan.
+                        try Task.checkCancellation()
+                        fallback = true
+                        return try recognizeText(image, phrases, true)
+                    }
                 }
             }
             let regions: [DetectedRegion]
@@ -46,28 +59,39 @@ enum PrivacyScanner {
             masks[index].sourceStart = max(clip.sourceStart, frameTime.map { $0 - 0.4 } ?? masks[index].sourceStart)
             masks[index].sourceEnd = min(clip.sourceEnd, frameTime.map { $0 + 1.2 } ?? masks[index].sourceEnd)
         }
-        return masks
+        return (masks, fallback)
     }
 
-    static func faceSamples(
-        url: URL,
-        sampler: MediaSampler,
-        start: Double,
-        end: Double,
-        label: String = "face",
-        step: Double = 0.3
-    ) -> [RegionSample] {
-        var samples: [RegionSample] = []
-        var time = start
-        while time <= end {
-            if let image = sampler.image(at: time, url: url) {
-                let faces = FaceScanner.masks(in: image, takeID: UUID(), sourceTime: time).map {
-                    DetectedRegion(rect: $0.rect, label: label)
+    #if compiler(>=6.2)
+    @concurrent
+    #endif
+    static func faceMasks(
+        take: Take, project: URL,
+        progress: @MainActor @Sendable (Double) -> Void
+    ) async throws -> [MaskRegion] {
+        let sampler = MediaSampler()
+        var tracks = [(take.screenFile, "face")]
+        if let camera = take.cameraFile { tracks.append((camera, "face-camera")) }
+        var masks: [MaskRegion] = []
+        let step = 0.3
+        for (index, track) in tracks.enumerated() {
+            let url = project.appendingPathComponent(track.0)
+            await sampler.prepare(url)
+            var samples: [RegionSample] = []
+            for time in stride(from: 0.0, to: take.duration, by: step) {
+                try Task.checkCancellation()
+                let regions = try autoreleasepool {
+                    guard let image = sampler.image(at: time, url: url) else {
+                        throw CocoaError(.fileReadCorruptFile)
+                    }
+                    return try FaceScanner.regions(in: image, label: track.1)
                 }
-                samples.append(RegionSample(time: time, regions: faces))
+                samples.append(RegionSample(time: time, regions: regions))
+                await progress((Double(index) + min(1, (time + step) / take.duration)) / Double(tracks.count))
             }
-            time += step
+            try Task.checkCancellation()
+            masks += RegionTracker.masks(takeID: take.id, samples: samples, hold: step)
         }
-        return samples
+        return masks
     }
 }

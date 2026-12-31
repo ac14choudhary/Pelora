@@ -206,6 +206,26 @@ enum FrameComposer {
             let hold = finish.freezeCursorAtEnd && moment.clipIndex == document.timeline.clips.count - 1
                 ? CursorSmoother.freezeTime(for: moment.clip) : nil
             let pointerTime = min(moment.sourceTime, hold ?? .infinity)
+            var style = document.cursorStyle
+            if !finish.smoothingEnabled(for: moment.clip.id) { style.smoothing = 0 }
+            var rendered = CursorSmoother.render(track: track, style: style, at: moment.sourceTime, freezeAfter: hold)
+            let duration = document.timeline.outputDuration
+            if finish.fadeCursorWhileTyping,
+               track.keys.contains(where: { $0.isTyping && pointerTime - $0.time >= 0 && pointerTime - $0.time < 0.7 }) {
+                rendered.opacity *= 0.15
+            }
+            if finish.loopCursor {
+                let start = track.sample(at: 0).position
+                rendered.position = CursorLoop.position(
+                    current: rendered.position,
+                    start: start,
+                    outputTime: outputTime,
+                    duration: duration
+                )
+            }
+            if finish.hideCursorNearEnd, duration - outputTime < 0.45 {
+                rendered.opacity *= max(0, (duration - outputTime) / 0.45)
+            }
             // The magnifier samples the original frame. Keep it out of masked
             // moments so it cannot duplicate private text outside its cover.
             let useGlass = finish.focusGlass && track.hasPointerTrack &&
@@ -217,10 +237,9 @@ enum FrameComposer {
                 context.draw(playbackImage, in: screenContent)
             } else if useGlass, let picture {
                 drawSharp(picture, in: screenContent, context: context)
-                let pointer = CropMath.remap(track.sample(at: pointerTime).position, crop: .unit)
                 drawFocusGlass(
                     picture: picture,
-                    pointer: pointer,
+                    pointer: rendered.position,
                     content: screenContent,
                     size: finish.loupeSize,
                     strength: finish.loupeStrength,
@@ -230,13 +249,7 @@ enum FrameComposer {
                 drawSharp(picture, source: source, in: screenContent, context: context)
             }
 
-            let smooth = finish.smoothingEnabled(for: moment.clip.id)
-            if track.hasPointerTrack, !moment.clip.hideCursor, !document.cursorStyle.hidden {
-                var style = document.cursorStyle
-                if !smooth { style.smoothing = 0 }
-                let rendered = CursorSmoother.render(
-                    track: track, style: style, at: moment.sourceTime, freezeAfter: hold
-                )
+            if track.hasPointerTrack, !moment.clip.hideCursor, !style.hidden {
                 if finish.cursorSpotlight {
                     context.restoreGState()
                     drawCursorSpotlight(
@@ -255,8 +268,6 @@ enum FrameComposer {
                     rendered: rendered,
                     track: track,
                     sourceTime: pointerTime,
-                    outputTime: outputTime,
-                    duration: document.timeline.outputDuration,
                     style: style,
                     finish: finish,
                     visible: useGlass ? .unit : visible,
@@ -286,7 +297,7 @@ enum FrameComposer {
                 } else if mask.blur == true {
                     blurRegion(rect, canvas: canvas, context: context)
                 } else {
-                    context.setFillColor(NSColor(calibratedWhite: 0.12, alpha: 0.82).cgColor)
+                    context.setFillColor(NSColor(calibratedWhite: 0.12, alpha: 1).cgColor)
                     context.fill(rect)
                 }
             }
@@ -302,30 +313,12 @@ enum FrameComposer {
         }
 
         let webcam = document.webcamLayout(atOutputTime: outputTime)
-        if let preparedCamera, stage == .full {
-            context.saveGState()
-            context.addPath(CGPath(roundedRect: content, cornerWidth: radius, cornerHeight: radius, transform: nil))
-            context.clip()
-            if webcam.mirrored {
-                context.translateBy(x: content.midX, y: content.midY)
-                context.scaleBy(x: -1, y: 1)
-                context.translateBy(x: -content.midX, y: -content.midY)
-            }
-            context.draw(preparedCamera, in: cameraImageRect(preparedCamera, filling: content))
-            context.restoreGState()
-            drawCameraFaces(
-                image: preparedCamera,
-                document: document,
-                take: take,
-                sourceTime: moment.sourceTime,
-                cameraRect: content,
-                mirrored: webcam.mirrored,
-                context: context,
-                canvas: canvas
-            )
-        } else if let preparedCamera, stage == .split {
+        let cameraTime = cameraSourceTime(for: moment.sourceTime, delay: finish.cameraDelay)
+        if let preparedCamera, stage == .full || stage == .split {
             let cameraRect: CGRect
-            if axis == .stacked {
+            if stage == .full {
+                cameraRect = content
+            } else if axis == .stacked {
                 cameraRect = CGRect(x: content.minX, y: content.minY, width: content.width, height: screenContent.minY - content.minY)
             } else {
                 cameraRect = content.divided(atDistance: aligned(content.width * 0.40, sx), from: .maxXEdge).slice
@@ -333,18 +326,18 @@ enum FrameComposer {
             context.saveGState()
             context.addPath(CGPath(roundedRect: cameraRect, cornerWidth: radius, cornerHeight: radius, transform: nil))
             context.clip()
-            context.draw(preparedCamera, in: cameraImageRect(preparedCamera, filling: cameraRect))
-            context.restoreGState()
+            drawCameraImage(preparedCamera, in: cameraRect, mirrored: webcam.mirrored, context: context)
             drawCameraFaces(
                 image: preparedCamera,
                 document: document,
                 take: take,
-                sourceTime: moment.sourceTime,
+                sourceTime: cameraTime,
                 cameraRect: cameraRect,
-                mirrored: false,
+                mirrored: webcam.mirrored,
                 context: context,
                 canvas: canvas
             )
+            context.restoreGState()
         } else if let preparedCamera, stage == .overlay {
             drawCamera(preparedCamera, layout: webcam, zoomed: pose.scale > 1.05, canvas: canvas, context: context)
             if let cameraRect = cameraOverlayRect(layout: webcam, zoomed: pose.scale > 1.05, canvas: canvas) {
@@ -352,7 +345,7 @@ enum FrameComposer {
                     image: preparedCamera,
                     document: document,
                     take: take,
-                    sourceTime: moment.sourceTime,
+                    sourceTime: cameraTime,
                     cameraRect: cameraRect,
                     mirrored: webcam.mirrored,
                     context: context,
@@ -408,22 +401,25 @@ enum FrameComposer {
         context: CGContext
     ) {
         let magnification = CGFloat(LoupeMath.clampedStrength(strength))
-        let sourceWidth = CGFloat(picture.width) / magnification
-        let sourceHeight = CGFloat(picture.height) / magnification
-        let source = CGRect(
-            x: CGFloat(pointer.x) * CGFloat(picture.width) - sourceWidth / 2,
-            y: CGFloat(pointer.y) * CGFloat(picture.height) - sourceHeight / 2,
-            width: sourceWidth,
-            height: sourceHeight
-        ).integral
-        guard let croppedFrame = picture.cropping(to: source) else { return }
         let side = min(content.width, content.height) * CGFloat(LoupeMath.clampedSize(size))
+        // Derive a real magnification around the same pointer as the cursor.
+        // A clipped edge must not stretch the surviving pixels across the lens.
         let center = map(pointer, visible: .unit, into: content)
         let glass = CGRect(x: center.x - side / 2, y: center.y - side / 2, width: side, height: side)
+        let target = glass.intersection(content)
+        guard !target.isEmpty else { return }
+        let dx = CGFloat(picture.width) / (content.width * magnification)
+        let dy = CGFloat(picture.height) / (content.height * magnification)
+        let source = CGRect(
+            x: pointer.x * CGFloat(picture.width) + (target.minX - center.x) * dx,
+            y: pointer.y * CGFloat(picture.height) + (center.y - target.maxY) * dy,
+            width: target.width * dx,
+            height: target.height * dy
+        )
         context.saveGState()
         context.addEllipse(in: glass)
         context.clip()
-        drawSharp(croppedFrame, in: glass, context: context)
+        drawSharp(picture, source: source, in: target, context: context)
         context.restoreGState()
         context.setStrokeColor(NSColor.white.withAlphaComponent(0.9).cgColor)
         context.setLineWidth(3)
@@ -444,6 +440,8 @@ enum FrameComposer {
     }
 
     private static func blurRegion(_ rect: CGRect, canvas: CGSize, context: CGContext) {
+        let rect = rect.intersection(CGRect(origin: .zero, size: canvas))
+        guard !rect.isEmpty else { return }
         let top = canvas.height - rect.maxY
         let crop = context.convertToDeviceSpace(CGRect(x: rect.minX, y: top, width: rect.width, height: rect.height)).integral
         guard crop.width > 2, crop.height > 2, let snapshot = context.makeImage(),
@@ -464,31 +462,12 @@ enum FrameComposer {
         rendered: RenderedCursor,
         track: CursorTrack,
         sourceTime: Double,
-        outputTime: Double,
-        duration: Double,
         style: CursorStyle,
         finish: FilmFinish,
         visible: Rect2,
         content: CGRect,
         context: CGContext
     ) {
-        var rendered = rendered
-        if finish.fadeCursorWhileTyping,
-           track.keys.contains(where: { $0.isTyping && sourceTime - $0.time >= 0 && sourceTime - $0.time < 0.7 }) {
-            rendered.opacity *= 0.15
-        }
-        if finish.loopCursor {
-            let start = track.sample(at: 0).position
-            rendered.position = CursorLoop.position(
-                current: rendered.position,
-                start: start,
-                outputTime: outputTime,
-                duration: duration
-            )
-        }
-        if finish.hideCursorNearEnd, duration - outputTime < 0.45 {
-            rendered.opacity *= max(0, (duration - outputTime) / 0.45)
-        }
         guard rendered.opacity > 0.02 else { return }
         let point = map(rendered.position, visible: visible, into: content)
         let press = finish.cursorPress && rendered.clickPulse > 0 ? 1 - 0.16 * rendered.clickPulse : 1
@@ -750,7 +729,17 @@ enum FrameComposer {
             context.addRect(rect)
         }
         context.clip()
-        if layout.mirrored {
+        drawCameraImage(image, in: rect, mirrored: layout.mirrored, context: context)
+        context.restoreGState()
+    }
+
+    static func cameraSourceTime(for sourceTime: Double, delay: Double) -> Double {
+        max(0, sourceTime - delay)
+    }
+
+    private static func drawCameraImage(_ image: CGImage, in rect: CGRect, mirrored: Bool, context: CGContext) {
+        context.saveGState()
+        if mirrored {
             context.translateBy(x: rect.midX, y: rect.midY)
             context.scaleBy(x: -1, y: 1)
             context.translateBy(x: -rect.midX, y: -rect.midY)

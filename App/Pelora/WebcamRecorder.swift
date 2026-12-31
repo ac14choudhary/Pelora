@@ -121,6 +121,8 @@ final class WebcamRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
 enum RecorderError: LocalizedError {
     case cameraUnavailable
     case cameraResolution
+    case audioAppUnavailable
+    case invalidArea
     case microphoneUnavailable
     case noDisplay
     case writerFailed
@@ -130,10 +132,12 @@ enum RecorderError: LocalizedError {
         switch self {
         case .cameraUnavailable: return "Couldn’t start the camera. Check the connection and Camera permission."
         case .cameraResolution: return "This camera doesn’t support that size. Choose a lower resolution in Recording options."
-        case .microphoneUnavailable: return "No microphone is available."
+        case .audioAppUnavailable: return "The selected app is unavailable. Choose a sound source in Recording options."
+        case .invalidArea: return "The recording area must fit inside the display. Choose a smaller area."
+        case .microphoneUnavailable: return "Couldn’t start the selected microphone. Check its connection or select another input."
         case .noDisplay: return "Pelora could not find a display to record."
         case .writerFailed: return "The recording could not be written."
-        case .deviceUnavailable: return "No iPhone or iPad is connected."
+        case .deviceUnavailable: return "Couldn’t start the selected device. Check its connection or choose another device."
         }
     }
 }

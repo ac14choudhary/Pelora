@@ -167,13 +167,13 @@ public enum ZoomEngine {
         var result = CameraPose.identity
         // Composite overlapping edits by their eased weight, not by switching
         // the winning segment abruptly on its first frame.
-        for segment in segments where segment.contains(sourceTime) && (settings.enabled || !segment.generated) {
+        func composite(_ segment: ZoomSegment) {
             let peak = max(1, segment.scale)
-            guard peak > 1 else { continue }
+            guard peak > 1 else { return }
             let ramp = min(max(settings.ease, 0.10), segment.duration * 0.45)
             let edge = min(sourceTime - segment.sourceStart, segment.sourceEnd - sourceTime)
             let weight = settings.instant ? 1 : smooth(edge / max(ramp, 0.001))
-            guard weight > 0 else { continue }
+            guard weight > 0 else { return }
             let target: Vec2
             switch segment.focus {
             case .pinned:
@@ -196,6 +196,12 @@ public enum ZoomEngine {
                 result.center = clampCenter(result.center, scale: result.scale)
             }
         }
+        // Regenerating automatic zooms appends them after manual edits.
+        // Manual framing must still have priority regardless of array order.
+        if settings.enabled {
+            for segment in segments where segment.generated && segment.contains(sourceTime) { composite(segment) }
+        }
+        for segment in segments where !segment.generated && segment.contains(sourceTime) { composite(segment) }
         return result
     }
 

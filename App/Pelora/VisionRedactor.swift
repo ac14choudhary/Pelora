@@ -5,9 +5,9 @@ import Vision
 
 enum VisionRedactor {
     /// A mask covers the whole recognized line. Only categories leave this function.
-    static func regions(in image: CGImage, phrases: [String] = []) throws -> [DetectedRegion] {
+    static func regions(in image: CGImage, phrases: [String] = [], fast: Bool = false) throws -> [DetectedRegion] {
         let request = VNRecognizeTextRequest()
-        request.recognitionLevel = .accurate
+        request.recognitionLevel = fast ? .fast : .accurate
         request.customWords = phrases
         try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
         return (request.results ?? []).compactMap { observation in

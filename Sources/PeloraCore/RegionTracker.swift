@@ -35,14 +35,15 @@ public enum RegionTracker {
             var used = Set<Int>()
             for region in sample.regions {
                 var bestIndex: Int?
-                var bestScore = 0.18
+                var bestScore = 0.0
                 for (index, track) in tracks.enumerated() where !used.contains(index) {
-                    guard let last = track.last, sample.time - last.time <= hold * 2.2 else { continue }
+                    guard let last = track.last, last.time < sample.time,
+                          sample.time - last.time <= hold * 2.2 else { continue }
                     guard last.region.label == region.label else { continue }
                     let score = iou(last.region.rect, region.rect)
                     let close = centerDistance(last.region.rect, region.rect) < 0.22
-                    if score > bestScore || (close && score > 0.05) {
-                        bestScore = max(score, close ? 0.2 : score)
+                    if score > bestScore && score > (close ? 0.05 : 0.18) {
+                        bestScore = score
                         bestIndex = index
                     }
                 }
@@ -58,13 +59,22 @@ public enum RegionTracker {
         var masks: [MaskRegion] = []
         for track in tracks {
             for (index, item) in track.enumerated() {
-                let end = index + 1 < track.count ? track[index + 1].time : item.time + hold
+                let next = index + 1 < track.count ? track[index + 1] : nil
+                let end = next?.time ?? item.time + hold
+                // Keep the space between consecutive observations obscured.
+                // Otherwise a moving face can peek out of a static mask.
+                var rect = item.region.rect
+                if let other = next?.region.rect {
+                    let x = min(rect.minX, other.minX), y = min(rect.minY, other.minY)
+                    rect = Rect2(x: x, y: y, width: max(rect.maxX, other.maxX) - x,
+                                 height: max(rect.maxY, other.maxY) - y)
+                }
                 masks.append(
                     MaskRegion(
                         takeID: takeID,
                         sourceStart: max(0, item.time - 0.04),
                         sourceEnd: max(item.time + 0.05, end),
-                        rect: item.region.rect.insetBy(dx: -0.006, dy: -0.006),
+                        rect: rect.insetBy(dx: -0.006, dy: -0.006),
                         label: item.region.label,
                         blur: blur
                     )

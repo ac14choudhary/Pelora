@@ -29,18 +29,20 @@ struct ExportSheet: View {
             )
             PeloraMenu(
                 title: "Frames",
-                selection: $model.document.export.fps,
+                selection: frameRate,
                 options: frameChoices.map { ($0, "\($0) fps") }
             )
-            PeloraMenu(
-                title: "Quality",
-                selection: $model.document.export.quality,
-                options: [
-                    (.draft, "Draft"),
-                    (.standard, "Standard"),
-                    (.high, "High")
-                ]
-            )
+            if model.document.export.format != .prores {
+                PeloraMenu(
+                    title: "Quality",
+                    selection: $model.document.export.quality,
+                    options: [
+                        (.draft, "Draft"),
+                        (.standard, "Standard"),
+                        (.high, "High")
+                    ]
+                )
+            }
             if model.document.export.format == .gif {
                 PeloraMenu(title: "GIF repeats", selection: $model.document.export.gifRepeats,
                            options: [(0, "Forever"), (1, "Repeat once"), (2, "Repeat twice"), (4, "Repeat four times")])
@@ -61,9 +63,11 @@ struct ExportSheet: View {
                 PeloraToggle(title: "Transparent backdrop", isOn: transparentBinding)
             }
             KitCheckbox(title: "Copy the file to the clipboard", isOn: $model.document.export.copyToClipboard)
-            Text(estimateLabel)
-                .font(PeloraTheme.caption)
-                .foregroundStyle(PeloraTheme.mute)
+            if model.document.export.format != .gif {
+                Text(estimateLabel)
+                    .font(PeloraTheme.caption)
+                    .foregroundStyle(PeloraTheme.mute)
+            }
 
             if model.isExporting {
                 ProgressView(value: model.exportProgress)
@@ -85,6 +89,8 @@ struct ExportSheet: View {
                 .accessibilityLabel("Export")
             }
         }
+        .disabled(model.isExporting)
+        .interactiveDismissDisabled(model.isExporting)
         .padding(24)
         .frame(width: 440)
         .background(PeloraTheme.paper)
@@ -102,9 +108,18 @@ struct ExportSheet: View {
         )
     }
 
+    private var frameRate: Binding<Int> {
+        if model.document.export.format == .gif {
+            return Binding(get: { model.document.export.gifFrameRate },
+                           set: { model.document.export.gifFPS = $0 })
+        }
+        return $model.document.export.fps
+    }
+
     private var frameChoices: [Int] {
-        var choices = [24, 30, 60]
-        let current = model.document.export.fps
+        let spec = model.document.export
+        var choices = spec.format == .gif ? (spec.quality == .draft ? [8, 10] : [8, 10, 12, 15]) : [24, 30, 60]
+        let current = frameRate.wrappedValue
         if !choices.contains(current) {
             choices.append(current)
             choices.sort()

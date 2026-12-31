@@ -33,6 +33,7 @@ final class AppModel {
 
     var document = ProjectDocument(name: "Untitled film")
     var projectURL: URL?
+    @ObservationIgnored private var savedDocument: ProjectDocument?
     var playhead: Double = 0
     var isPlaying = false
     var selectedClipID: UUID?
@@ -100,7 +101,10 @@ final class AppModel {
     var notesFontSize = 16.0
     var notesOpacity = 1.0
     var notesScroll = 0.0
-    var showCommandMenu = false
+    var showCommandMenu = false {
+        didSet { if !showCommandMenu { commandQuery = "" } }
+    }
+    @ObservationIgnored var focusedSlider: UUID?
     var commandQuery = ""
     var waveforms: [UUID: TakeWaveform] = [:]
     var viewport = TimelineViewport()
@@ -108,11 +112,14 @@ final class AppModel {
     var copiedClip: Clip?
     var copiedZoom: ZoomSegment?
     var canExport: Bool {
-        workspace == .editor && !busy && !isScanningText && !isTranscribing && !document.timeline.clips.isEmpty
+        workspace == .editor && !busy && !isScanningText && !isScanningFaces && !isTranscribing && !document.timeline.clips.isEmpty
     }
 
     private func resetFilmTools() {
+        focusedSlider = nil
+        lastTextEdit = nil
         resetPrivacySession()
+        savedDocument = nil
         viewport = TimelineViewport()
         repeatPreview = false
         copiedClip = nil
@@ -138,8 +145,9 @@ final class AppModel {
         return document.takes.isEmpty ? .dashboard : .editor
     }
     var usesLauncher: Bool { workspace != .editor }
+    private var isRecovering = false
     var isImporting = false
-    var busy: Bool { isStarting || isRecording || isStopping || isExporting || isImporting }
+    var busy: Bool { isStarting || isRecording || isStopping || isExporting || isImporting || isRecovering }
     var importAction: String { document.takes.isEmpty ? "Import Video…" : "Add Video to Film…" }
     var dashboardAction: String { document.takes.isEmpty ? "Show Dashboard" : "Save & Show Dashboard" }
 
@@ -192,6 +200,7 @@ final class AppModel {
     var selectedLayoutID: UUID?
     var lastRecordingOptions: RecordingOptions?
     var recoveredTakeMessage: String?
+    private var interruptedProjectURL: URL?
     var micLevel: Float = 0
     var isRecordingMicrophone: Bool { isRecording && lastRecordingOptions?.microphone == true }
     var solidHex = "#F5F0E6"
@@ -224,12 +233,14 @@ final class AppModel {
 
     private func restore(_ state: EditState) {
         stopPlayback()
+        lastTextEdit = nil
         document = state.document
         playhead = min(state.playhead, document.timeline.outputDuration)
         selectedClipID = state.clip ?? document.timeline.locate(outputTime: playhead)?.clip.id
         selectedZoomID = state.zoom
         selectedLayoutID = state.layout
         inspector = state.inspector
+        if projectURL != nil { refreshWaveform() }
     }
 
     private var undoStack: [EditState] = []
@@ -292,7 +303,25 @@ final class AppModel {
         set { document.finish = newValue }
     }
 
+    private enum TextTarget: Equatable {
+        case film, caption(UUID)
+    }
+    @ObservationIgnored private var lastTextEdit: (target: TextTarget, time: TimeInterval)?
+
+    private func beginTextChange(_ target: TextTarget) {
+        let now = ProcessInfo.processInfo.systemUptime
+        if lastTextEdit?.target != target || now - (lastTextEdit?.time ?? 0) > 1 { checkpoint() }
+        lastTextEdit = (target, now)
+    }
+
+    func renameFilm(_ name: String) {
+        guard name != document.name else { return }
+        beginTextChange(.film)
+        document.name = name
+    }
+
     func checkpoint() {
+        lastTextEdit = nil
         undoStack.append(editState)
         if undoStack.count > 40 { undoStack.removeFirst() }
         redoStack.removeAll()
@@ -403,6 +432,7 @@ final class AppModel {
         }
         do {
             let project = try ensureProject()
+            SpeakerNotesPanel.shared.hide()
             mainWindow?.orderOut(nil)
             lastRecordingOptions = options
             recordingFlags.removeAll()
@@ -425,6 +455,7 @@ final class AppModel {
             }
         } catch {
             endCameraPreview()
+            recoverInterruptedTakes()
             returnToWindow()
             setRecordingBarVisible(false)
             if ScreenAccess.failure(error) == .denied {
@@ -439,7 +470,7 @@ final class AppModel {
     }
 
     func togglePause() {
-        guard isRecording else { return }
+        guard isRecording, !isStopping else { return }
         if capture.isPaused {
             capture.resume()
             isPaused = false
@@ -467,6 +498,7 @@ final class AppModel {
             let index = document.takes.count + 1
             let finished = try await capture.stop(name: "Take \(index)")
             let offset = document.timeline.outputDuration
+            if !document.takes.isEmpty { checkpoint() }
             document.appendRecording(finished.take)
             if !recordingFlags.isEmpty {
                 finish.flags.append(contentsOf: recordingFlags.map { offset + min($0, finished.take.duration) })
@@ -495,37 +527,46 @@ final class AppModel {
                 lastError = "The screen was recorded. " + warnings.joined(separator: " ")
             }
             try save()
+            try finished.markSaved()
             refreshWaveform()
         } catch {
             lastError = error.localizedDescription
             isRecording = false
             setRecordingBarVisible(false)
+            recoverInterruptedTakes()
         }
     }
 
-    func discardRecording() async {
-        guard isRecording, !isStopping else { return }
+    @discardableResult
+    func discardRecording() async -> Bool {
+        guard isRecording, !isStopping else { return false }
         isStopping = true
         defer {
+            isRecording = false
             isStopping = false
             isPaused = false
+            setRecordingBarVisible(false)
             SpeakerNotesPanel.shared.hide()
             returnToWindow()
         }
         recordTimer?.invalidate()
         recordTimer = nil
         endCameraPreview()
-        _ = try? await capture.stop(name: "Discarded")
-        isRecording = false
-        isPaused = false
-        setRecordingBarVisible(false)
-        SpeakerNotesPanel.shared.hide()
-        statusMessage = "Take discarded."
+        recordingFlags.removeAll()
+        do {
+            try await capture.discard()
+            statusMessage = "Take discarded."
+            return true
+        } catch {
+            lastError = "Couldn’t discard the recording. " + error.localizedDescription
+            recoverInterruptedTakes()
+            return false
+        }
     }
 
     func restartRecording() async {
         guard !isStopping, isRecording, let options = lastRecordingOptions else { return }
-        await discardRecording()
+        guard await discardRecording() else { return }
         if case .shared = options.target {
             // A new take needs a new selection from the system picker.
             presentRecorder()
@@ -550,6 +591,7 @@ final class AppModel {
         finish.playhead = playhead
         document.finish = finish
         try writeManifest(document, at: url)
+        savedDocument = document
         if persistsPreferences { persistLastLook() }
         rememberRecent(url)
     }
@@ -557,9 +599,10 @@ final class AppModel {
     private func writeManifest(_ film: ProjectDocument, at url: URL) throws {
         let manifest = url.appendingPathComponent(ProjectPackage.manifestName)
         let backup = url.appendingPathComponent("manifest.bak")
-        if FileManager.default.fileExists(atPath: manifest.path) {
-            try? FileManager.default.removeItem(at: backup)
-            try? FileManager.default.copyItem(at: manifest, to: backup)
+        guard FileManager.default.fileExists(atPath: url.path) else { throw CocoaError(.fileNoSuchFile) }
+        // Never remove an existing backup to make room for a failed write.
+        if let previous = try? Data(contentsOf: manifest) {
+            try? previous.write(to: backup, options: .atomic)
         }
         try ProjectPackage.write(film, to: url)
     }
@@ -570,6 +613,7 @@ final class AppModel {
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
+        panel.treatsFilePackagesAsDirectories = true
         panel.allowsMultipleSelection = false
         panel.message = "Choose a Pelora film package."
         guard panel.runModal() == .OK, let url = panel.url else { return }
@@ -658,7 +702,10 @@ final class AppModel {
         }
         stopPlayback()
         checkpoint()
-        if let id = document.timeline.split(atOutputTime: playhead) {
+        var rightID: UUID?
+        let time = playhead
+        document.editTimeline(playhead: time) { rightID = $0.split(atOutputTime: time) }
+        if let id = rightID {
             selectClip(id)
             statusMessage = "Split into two clips. Drag the handles to trim either part."
         }
@@ -668,7 +715,7 @@ final class AppModel {
         guard !busy, let index = selectedClipIndex, let selectedClipID else { return }
         stopPlayback()
         checkpoint()
-        document.timeline.delete(clipID: selectedClipID)
+        document.editTimeline(playhead: playhead) { $0.delete(clipID: selectedClipID) }
         let clips = document.timeline.clips
         if clips.isEmpty {
             seek(to: 0)
@@ -686,7 +733,11 @@ final class AppModel {
         guard let clip = selectedClip, let take = document.take(id: clip.takeID),
               let index = selectedClipIndex else { return }
         stopPlayback()
-        document.timeline.trim(clipID: clip.id, sourceStart: sourceStart, sourceEnd: sourceEnd, takeDuration: take.duration)
+        let original = undoStack.last?.document
+        let sameClips = original?.timeline.clips.map(\.id) == document.timeline.clips.map(\.id)
+        document.editTimeline(playhead: playhead, from: sameClips ? original : nil) {
+            $0.trim(clipID: clip.id, sourceStart: sourceStart, sourceEnd: sourceEnd, takeDuration: take.duration)
+        }
         let updated = document.timeline.clips[index]
         // Show the frame just inside the edge being trimmed, never the adjacent take.
         let start = document.timeline.outputStart(ofClipAt: index)
@@ -699,7 +750,7 @@ final class AppModel {
         let moment = document.timeline.locate(outputTime: playhead)
         let local = moment?.clip.id == selectedClipID ? moment?.localOutputTime ?? 0 : 0
         checkpoint()
-        document.timeline.move(clipID: selectedClipID, to: index + offset)
+        document.editTimeline(playhead: playhead) { $0.move(clipID: selectedClipID, to: index + offset) }
         let duration = document.timeline.clips[index + offset].outputDuration
         playhead = document.timeline.outputStart(ofClipAt: index + offset) + min(local, max(duration - 0.0001, 0))
         statusMessage = "Moved clip to position \(index + offset + 1) of \(document.timeline.clips.count)."
@@ -712,8 +763,9 @@ final class AppModel {
             return
         }
         guard document.timeline.outputDuration > 0 else { return }
-        if playhead >= document.timeline.outputDuration - 0.02 {
+        if playhead >= document.timeline.outputDuration {
             playhead = 0
+            followPlayhead()
         }
         isPlaying = true
         guard let projectURL else {
@@ -818,14 +870,10 @@ final class AppModel {
         }
         do {
             let project = try ensureProject()
-            let folder = project.appendingPathComponent("backgrounds", isDirectory: true)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let name = UUID().uuidString + "." + source.pathExtension
-            let destination = folder.appendingPathComponent(name)
-            try FileManager.default.copyItem(at: source, to: destination)
+            let image = try FilmMedia.add(source, to: project, folder: "backgrounds")
             checkpoint()
             document.style.background.kind = .image
-            document.style.background.imageFile = "backgrounds/\(name)"
+            document.style.background.imageFile = image
             statusMessage = "Backdrop image added."
         } catch {
             lastError = error.localizedDescription
@@ -862,9 +910,11 @@ final class AppModel {
     func deleteCaptionAndCut(_ cue: CaptionCue) {
         checkpoint()
         var cues = document.captions
-        CaptionEditor.applyDeletions(cueIDs: [cue.id], cues: &cues, timeline: &document.timeline)
+        let next = document.editTimeline(playhead: playhead) {
+            CaptionEditor.applyDeletions(cueIDs: [cue.id], cues: &cues, timeline: &$0)
+        }
         document.captions = cues
-        seek(to: playhead)
+        seek(to: next)
     }
 
     var captionLocaleID = ""
@@ -875,7 +925,7 @@ final class AppModel {
         let take = selectedClip.flatMap { document.take(id: $0.takeID) } ?? document.takes.last
         guard let take else { return }
         let project = projectURL
-        let audioName = take.microphoneFile ?? take.screenFile
+        let audioName = take.microphoneFile ?? take.systemAudioFile ?? take.screenFile
         guard let project else { return }
         isTranscribing = true
         lastError = nil
@@ -886,6 +936,10 @@ final class AppModel {
                 takeID: take.id, localeID: captionLocaleID
             )
             guard project == projectURL, document.take(id: take.id) != nil else { return }
+            guard !cues.isEmpty else {
+                statusMessage = "No speech found. Existing captions were kept."
+                return
+            }
             checkpoint()
             document.captions.removeAll { $0.takeID == take.id }
             document.captions.append(contentsOf: cues)
@@ -910,6 +964,7 @@ final class AppModel {
 
     func resetPrivacySession() {
         cancelTextScan()
+        cancelFaceScan()
         privacyPhraseText = ""
     }
 
@@ -940,7 +995,7 @@ final class AppModel {
                 }
             }
             do {
-                let masks = try await PrivacyScanner.textMasks(
+                let (masks, usedFallback) = try await PrivacyScanner.textMasks(
                     url: url, clip: clip, frameTime: frameTime, phrases: phrases
                 ) { [weak self] fraction in
                     if !Task.isCancelled { self?.textScanProgress = fraction }
@@ -956,9 +1011,15 @@ final class AppModel {
                     document.masks.append(contentsOf: additions)
                     finish.hideSensitive = true
                 }
-                statusMessage = masks.isEmpty
-                    ? "No matches found. Review the video before sharing."
-                    : "Text scan complete. Review the covers before sharing."
+                if usedFallback {
+                    statusMessage = masks.isEmpty
+                        ? "Fast text scan found no matches. Review the video before sharing."
+                        : "Used fast text recognition. Review the covers before sharing."
+                } else {
+                    statusMessage = masks.isEmpty
+                        ? "No matches found. Review the video before sharing."
+                        : "Text scan complete. Review the covers before sharing."
+                }
             } catch {
                 guard !Task.isCancelled, self.projectURL == projectURL else { return }
                 lastError = "The text scan couldn’t finish. Existing covers have been kept."
@@ -971,10 +1032,14 @@ final class AppModel {
         stopPlayback()
         guard let projectURL else { return }
         let panel = NSSavePanel()
+        if let type = UTType(filenameExtension: document.export.format.fileExtension) {
+            panel.allowedContentTypes = [type]
+        }
         panel.canCreateDirectories = true
         panel.nameFieldStringValue = "\(document.name).\(document.export.format.fileExtension)"
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         isExporting = true
+        lastError = nil
         exportStarted = Date()
         exportProgress = 0
         do {
@@ -1000,27 +1065,16 @@ final class AppModel {
     }
 
     func speedUpTyping() {
-        guard let clip = selectedClip, let take = document.take(id: clip.takeID) else { return }
-        let spans = TypingPace.segments(track: take.cursor)
-        guard !spans.isEmpty else {
-            statusMessage = "No long typing stretch stood out on this take."
+        guard !busy, let id = selectedClipID else { return }
+        var edited = document
+        guard let next = edited.speedUpTyping(in: id, playhead: playhead) else {
+            statusMessage = "No typing stretch to speed up in this clip."
             return
         }
         checkpoint()
-        for span in spans.reversed() {
-            if let endTime = document.timeline.outputTime(takeID: take.id, sourceTime: span.end) {
-                _ = document.timeline.split(atOutputTime: endTime)
-            }
-            if let startTime = document.timeline.outputTime(takeID: take.id, sourceTime: span.start) {
-                _ = document.timeline.split(atOutputTime: startTime)
-            }
-            if let midTime = document.timeline.outputTime(takeID: take.id, sourceTime: (span.start + span.end) / 2),
-               let mid = document.timeline.locate(outputTime: midTime) {
-                document.timeline.setSpeed(clipID: mid.clip.id, speed: 2.5)
-            }
-        }
+        document = edited
+        seek(to: next)
         statusMessage = "Typing stretches now play at 2.5×."
-        seek(to: playhead)
     }
 
     func importVideo() {
@@ -1065,6 +1119,7 @@ final class AppModel {
                 if !newFilm { checkpoint() }
                 projectURL = project
                 document = film
+                savedDocument = film
                 if persistsPreferences { persistLastLook() }
                 rememberRecent(project)
                 showRecorder = false
@@ -1096,20 +1151,22 @@ final class AppModel {
         guard panel.runModal() == .OK, let source = panel.url else { return }
         do {
             let project = try ensureProject()
-            let folder = project.appendingPathComponent("music", isDirectory: true)
-            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-            let destination = folder.appendingPathComponent(source.lastPathComponent)
-            if FileManager.default.fileExists(atPath: destination.path) {
-                try FileManager.default.removeItem(at: destination)
-            }
-            try FileManager.default.copyItem(at: source, to: destination)
-            var finish = document.resolvedFinish
-            finish.musicFile = "music/\(source.lastPathComponent)"
-            document.finish = finish
+            let file = try FilmMedia.add(source, to: project, folder: "music")
+            checkpoint()
+            finish.musicFile = file
+            lastError = nil
             statusMessage = "Music added. It loops to the length of the film."
         } catch {
             lastError = error.localizedDescription
         }
+    }
+
+    func removeMusic() {
+        guard !busy, finish.musicFile != nil else { return }
+        stopPlayback()
+        checkpoint()
+        finish.musicFile = nil
+        statusMessage = "Music removed from the film."
     }
 
     func exportCaptions() {
@@ -1141,28 +1198,27 @@ final class AppModel {
         statusMessage = "Highlighted the middle of this frame. Adjust the film if the subject sits elsewhere."
     }
 
+    func currentFrame() -> CGImage? {
+        guard canExport, let projectURL else { return nil }
+        return ExportService.renderFrame(
+            document: document, projectDirectory: projectURL, time: playhead,
+            canvas: FrameComposer.referenceCanvas(for: document), sampler: MediaSampler()
+        )
+    }
+
     func copyCurrentFrame() {
-        guard canExport, let projectURL,
-              let moment = document.timeline.locate(outputTime: playhead),
-              let take = document.take(id: moment.clip.takeID) else { return }
-        let sampler = MediaSampler()
-        guard let screen = sampler.image(at: moment.sourceTime, url: projectURL.appendingPathComponent(take.screenFile)) else { return }
-        let delay = document.resolvedFinish.cameraDelay
-        let camera = document.showsCamera(for: take, atOutputTime: playhead) ? take.cameraFile.flatMap {
-            sampler.image(at: max(0, moment.sourceTime - delay), url: projectURL.appendingPathComponent($0))
-        } : nil
-        let canvas = document.export.canvas(aspect: document.style.aspect)
-        guard let image = FrameComposer.render(
-            screen: .image(screen),
-            camera: camera,
-            document: document,
-            outputTime: playhead,
-            canvas: CGSize(width: canvas.width, height: canvas.height)
-        ) else { return }
+        guard let image = currentFrame() else {
+            lastError = "Couldn’t read this frame. Check the source video."
+            return
+        }
         let bitmap = NSBitmapImageRep(cgImage: image)
         guard let data = bitmap.representation(using: .png, properties: [:]) else { return }
         NSPasteboard.general.clearContents()
-        NSPasteboard.general.setData(data, forType: .png)
+        guard NSPasteboard.general.setData(data, forType: .png) else {
+            lastError = "Couldn’t copy the frame to the clipboard."
+            return
+        }
+        lastError = nil
         statusMessage = "Current frame copied."
     }
 
@@ -1176,7 +1232,7 @@ final class AppModel {
         )
         presets.removeAll { $0.name == name }
         presets.append(preset)
-        persistPresets()
+        if persistsPreferences { persistPresets() }
         statusMessage = "Saved the look “\(name)”."
     }
 
@@ -1198,12 +1254,13 @@ final class AppModel {
 
     func updateCaption(_ id: UUID, text: String) {
         guard let index = document.captions.firstIndex(where: { $0.id == id }) else { return }
+        guard document.captions[index].text != text else { return }
+        beginTextChange(.caption(id))
         document.captions[index].text = text
     }
 
     private func lowDiskSpace() -> Bool {
-        let url = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser
+        let url = projectURL ?? projectsFolder.deletingLastPathComponent()
         let values = try? url.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
         guard let free = values?.volumeAvailableCapacityForImportantUsage else { return false }
         return free < 1_000_000_000
@@ -1258,10 +1315,12 @@ final class AppModel {
             return
         }
         checkpoint()
-        for pause in pauses.reversed() {
-            document.timeline.cutSource(takeID: pause.takeID, start: pause.start, end: pause.end)
+        let next = document.editTimeline(playhead: playhead) { timeline in
+            for pause in pauses.reversed() {
+                timeline.cutSource(takeID: pause.takeID, start: pause.start, end: pause.end)
+            }
         }
-        seek(to: playhead)
+        seek(to: next)
         statusMessage = "Shortened \(pauses.count) pauses."
     }
 
@@ -1273,85 +1332,113 @@ final class AppModel {
         }
         checkpoint()
         var cues = document.captions
-        CaptionEditor.applyDeletions(cueIDs: ids, cues: &cues, timeline: &document.timeline)
+        let next = document.editTimeline(playhead: playhead) {
+            CaptionEditor.applyDeletions(cueIDs: ids, cues: &cues, timeline: &$0)
+        }
         document.captions = cues
-        seek(to: playhead)
+        seek(to: next)
         statusMessage = "Cut \(ids.count) filler lines."
     }
 
+    @ObservationIgnored private var faceScan: Task<Void, Never>?
+    private(set) var faceScanProgress: Double?
+    var isScanningFaces: Bool { faceScanProgress != nil }
+
+    func cancelFaceScan() {
+        faceScan?.cancel()
+        faceScan = nil
+        faceScanProgress = nil
+    }
+
     func coverFacesOnTake() {
-        guard let projectURL,
-              let clip = selectedClip,
-              let take = document.take(id: clip.takeID) else { return }
-        checkpoint()
-        let sampler = MediaSampler()
-        var samples = PrivacyScanner.faceSamples(
-            url: projectURL.appendingPathComponent(take.screenFile),
-            sampler: sampler,
-            start: clip.sourceStart,
-            end: clip.sourceEnd,
-            label: "face"
-        )
-        if let cameraFile = take.cameraFile {
-            let cameraSamples = PrivacyScanner.faceSamples(
-                url: projectURL.appendingPathComponent(cameraFile),
-                sampler: sampler,
-                start: clip.sourceStart,
-                end: clip.sourceEnd,
-                label: "face-camera"
-            )
-            samples = mergeFaceSamples(samples, cameraSamples)
+        guard !busy, !isScanningFaces, let projectURL, let id = selectedClip?.takeID,
+              let take = document.take(id: id) else { return }
+        stopPlayback()
+        lastError = nil
+        faceScanProgress = 0
+        faceScan = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if !Task.isCancelled {
+                    faceScanProgress = nil
+                    faceScan = nil
+                }
+            }
+            do {
+                // Masks live in source time and apply to every cut of the take.
+                let masks = try await PrivacyScanner.faceMasks(take: take, project: projectURL) { [weak self] fraction in
+                    if !Task.isCancelled { self?.faceScanProgress = fraction }
+                }
+                guard !Task.isCancelled, self.projectURL == projectURL, document.take(id: id) != nil else { return }
+                guard !busy, !masks.isEmpty else {
+                    statusMessage = busy ? "The film is busy. Scan again." : "No faces found. Existing covers were kept."
+                    return
+                }
+                checkpoint()
+                let scanned = Set(masks.map(\.label))
+                document.masks.removeAll { $0.takeID == id && scanned.contains($0.label) }
+                document.masks.append(contentsOf: masks)
+                if !finish.faceBlurTakes.contains(id) { finish.faceBlurTakes.append(id) }
+                statusMessage = "Blurred faces across the take. Review the film before sharing."
+            } catch {
+                guard !Task.isCancelled, self.projectURL == projectURL else { return }
+                lastError = "The face scan couldn’t finish. Existing covers were kept."
+            }
         }
-        document.masks.removeAll { $0.takeID == take.id && ($0.label == "face" || $0.label == "face-camera") }
-        let masks = RegionTracker.masks(takeID: take.id, samples: samples)
-        document.masks.append(contentsOf: masks)
-        var finish = document.resolvedFinish
-        if !finish.faceBlurTakes.contains(take.id) {
-            finish.faceBlurTakes.append(take.id)
-        }
-        document.finish = finish
-        statusMessage = masks.isEmpty ? "No face stood out on this take." : "Blurred faces across the take. Review the film before you share it."
     }
 
     func setFaceBlur(_ enabled: Bool) {
-        guard let takeID = selectedClip?.takeID else { return }
-        checkpoint()
-        var finish = document.resolvedFinish
-        if enabled {
-            if !finish.faceBlurTakes.contains(takeID) { finish.faceBlurTakes.append(takeID) }
-            document.finish = finish
-            if !document.masks.contains(where: { $0.takeID == takeID && ($0.label == "face" || $0.label == "face-camera") }) {
-                coverFacesOnTake()
-            }
-        } else {
-            finish.faceBlurTakes.removeAll { $0 == takeID }
-            document.finish = finish
+        guard !busy, !isScanningFaces, let id = selectedClip?.takeID,
+              finish.faceBlurTakes.contains(id) != enabled else { return }
+        if enabled && !document.masks.contains(where: { $0.takeID == id && ($0.label == "face" || $0.label == "face-camera") }) {
+            coverFacesOnTake()
+            return
         }
+        checkpoint()
+        if enabled { finish.faceBlurTakes.append(id) }
+        else { finish.faceBlurTakes.removeAll { $0 == id } }
     }
 
     func addManualMask() {
-        guard let moment = document.timeline.locate(outputTime: playhead) else { return }
+        guard !busy, let moment = document.timeline.locate(outputTime: playhead),
+              let take = document.take(id: moment.clip.takeID) else { return }
         checkpoint()
         document.masks.append(
             MaskRegion(
                 takeID: moment.clip.takeID,
                 sourceStart: max(0, moment.sourceTime - 0.2),
-                sourceEnd: moment.sourceTime + 2.4,
+                sourceEnd: min(take.duration, moment.sourceTime + 2.4),
                 rect: Rect2(x: 0.3, y: 0.3, width: 0.28, height: 0.12),
                 label: "manual",
                 blur: true
             )
         )
+        inspector = .privacy
         statusMessage = "Added a cover. Move it with the region sliders."
+    }
+
+    func savePendingChanges() throws {
+        guard projectURL != nil, !document.takes.isEmpty, document != savedDocument else { return }
+        try save()
     }
 
     func openRecent(_ url: URL) {
         guard !busy else { return }
         returnToWindow()
         do {
-            document = try ProjectPackage.read(from: url)
-            resetFilmTools()
+            if let projectURL, projectURL.standardizedFileURL == url.standardizedFileURL {
+                lastError = nil
+                showRecorder = false
+                return
+            }
+            // Validate the incoming film first. If saving the existing film
+            // fails, its edits and undo history must stay in the editor.
+            let next = try ProjectPackage.read(from: url)
+            try savePendingChanges()
             stopPlayback()
+            resetFilmTools()
+            document = next
+            savedDocument = next
             undoStack.removeAll()
             redoStack.removeAll()
             inspector = .frame
@@ -1362,19 +1449,12 @@ final class AppModel {
             selectedLayoutID = nil
             seek(to: document.resolvedFinish.playhead)
             rememberRecent(url)
+            recoverInterruptedTakes()
             refreshWaveform()
             statusMessage = "Opened \(document.name)."
         } catch {
             lastError = error.localizedDescription
         }
-    }
-
-    private func mergeFaceSamples(_ screen: [RegionSample], _ camera: [RegionSample]) -> [RegionSample] {
-        var byTime: [Double: [DetectedRegion]] = [:]
-        for sample in screen + camera {
-            byTime[sample.time, default: []].append(contentsOf: sample.regions)
-        }
-        return byTime.keys.sorted().map { RegionSample(time: $0, regions: byTime[$0] ?? []) }
     }
 
     private func rememberRecent(_ url: URL) {
@@ -1423,19 +1503,8 @@ final class AppModel {
         panel.message = "Choose a folder for the raw screen, camera, and audio files."
         guard panel.runModal() == .OK, let folder = panel.url else { return }
         do {
-            for take in document.takes {
-                let destination = folder.appendingPathComponent(take.name, isDirectory: true)
-                try FileManager.default.createDirectory(at: destination, withIntermediateDirectories: true)
-                for file in [take.screenFile, take.cameraFile, take.microphoneFile, take.systemAudioFile].compactMap({ $0 }) {
-                    let source = projectURL.appendingPathComponent(file)
-                    guard FileManager.default.fileExists(atPath: source.path) else { continue }
-                    let target = destination.appendingPathComponent(source.lastPathComponent)
-                    if FileManager.default.fileExists(atPath: target.path) {
-                        try FileManager.default.removeItem(at: target)
-                    }
-                    try FileManager.default.copyItem(at: source, to: target)
-                }
-            }
+            try FilmMedia.extract(document.takes, from: projectURL, to: folder)
+            lastError = nil
             statusMessage = "Raw tracks copied."
         } catch {
             lastError = error.localizedDescription
@@ -1499,6 +1568,7 @@ final class AppModel {
             lastError = "Use a six-digit caption color such as #F5F0E6."
             return
         }
+        checkpoint()
         var finish = document.resolvedFinish
         finish.captionColor = color
         document.finish = finish
@@ -1510,6 +1580,7 @@ final class AppModel {
             lastError = "Use a six-digit click color such as #C46A3A."
             return
         }
+        checkpoint()
         var finish = document.resolvedFinish
         finish.clickTint = color
         document.finish = finish
@@ -1521,6 +1592,7 @@ final class AppModel {
             lastError = "Use a six-digit pointer color such as #FEFDFB."
             return
         }
+        checkpoint()
         var finish = document.resolvedFinish
         finish.cursorFill = color
         document.finish = finish
@@ -1532,17 +1604,20 @@ final class AppModel {
             lastError = "Use a six-digit outline color such as #1A1714."
             return
         }
+        checkpoint()
         var finish = document.resolvedFinish
         finish.cursorOutline = color
         document.finish = finish
         lastError = nil
     }
 
-    func hideShortcut(_ label: String) {
-        var finish = document.resolvedFinish
-        if !finish.hiddenShortcuts.contains(label) {
+    func toggleShortcut(_ label: String) {
+        guard !busy else { return }
+        checkpoint()
+        if finish.hiddenShortcuts.contains(label) {
+            finish.hiddenShortcuts.removeAll { $0 == label }
+        } else {
             finish.hiddenShortcuts.append(label)
-            document.finish = finish
         }
     }
 
@@ -1558,6 +1633,14 @@ final class AppModel {
     }
 
     func handleOpenURL(_ url: URL) {
+        if url.isFileURL {
+            switch url.pathExtension.lowercased() {
+            case "pelora": openRecent(url)
+            case "peloralook": importLook(at: url)
+            default: break
+            }
+            return
+        }
         guard url.scheme == "pelora" else { return }
         switch url.host {
         case "record":
@@ -1569,11 +1652,14 @@ final class AppModel {
         }
     }
 
-    private func recoverInterruptedTakes() {
-        guard let films = try? FileManager.default.contentsOfDirectory(at: projectsFolder, includingPropertiesForKeys: nil) else { return }
-        for film in films where film.pathExtension == "pelora" {
-            guard InterruptedTake.unfinishedMovie(in: film) != nil else { continue }
-            recoveredTakeMessage = "An interrupted take is in \(film.lastPathComponent). Open that film to keep the picture."
+    func recoverInterruptedTakes() {
+        recoveredTakeMessage = nil
+        interruptedProjectURL = nil
+        let films = (try? FileManager.default.contentsOfDirectory(at: projectsFolder, includingPropertiesForKeys: nil)) ?? []
+        let candidates = [projectURL].compactMap { $0 } + films.filter { $0.pathExtension == "pelora" }
+        for film in candidates where InterruptedTake.unfinishedMovie(in: film) != nil {
+            interruptedProjectURL = film
+            recoveredTakeMessage = "Recover the interrupted take in \(film.lastPathComponent)."
             statusMessage = recoveredTakeMessage ?? statusMessage
             return
         }
@@ -1583,55 +1669,60 @@ final class AppModel {
         Task { await adoptRecoveredTakeNow() }
     }
 
-    private func adoptRecoveredTakeNow() async {
-        guard let projectURL else {
-            openProject()
+    func adoptRecoveredTakeNow() async {
+        guard !busy else { return }
+        guard let target = interruptedProjectURL ?? projectURL else {
+            statusMessage = "No interrupted take was found."
             return
         }
-        let takes = projectURL.appendingPathComponent("takes", isDirectory: true)
-        guard let folders = try? FileManager.default.contentsOfDirectory(at: takes, includingPropertiesForKeys: nil) else { return }
-        for folder in folders {
-            let marker = folder.appendingPathComponent("in-progress.json")
-            let movie = folder.appendingPathComponent("screen.mov")
-            guard FileManager.default.fileExists(atPath: marker.path),
-                  FileManager.default.fileExists(atPath: movie.path) else { continue }
-            let asset = AVURLAsset(url: movie)
-            let duration = (try? await asset.load(.duration).seconds) ?? 0.2
-            let track = try? await asset.loadTracks(withMediaType: .video).first
-            let size = (try? await track?.load(.naturalSize)) ?? CGSize(width: 1280, height: 720)
-            guard self.projectURL == projectURL, !busy else { return }
-            var cursor = CursorTrack()
-            if let data = try? Data(contentsOf: folder.appendingPathComponent("cursor.json")),
-               let decoded = try? JSONDecoder().decode(CursorTrack.self, from: data) {
-                cursor = decoded
+        isRecovering = true
+        defer { isRecovering = false }
+        stopPlayback()
+        do {
+            let recovered = try await InterruptedTake.recover(in: target)
+            var film: ProjectDocument
+            if target == projectURL {
+                film = document
+            } else {
+                let manifest = target.appendingPathComponent(ProjectPackage.manifestName)
+                // A first recording can be interrupted before the first save.
+                if FileManager.default.fileExists(atPath: manifest.path) {
+                    film = try ProjectPackage.read(from: target)
+                } else {
+                    film = ProjectDocument(name: "Recovered film")
+                }
+                try savePendingChanges()
             }
-            let takeID = UUID(uuidString: folder.lastPathComponent) ?? UUID()
-            let take = Take(
-                id: takeID,
-                name: "Recovered take",
-                duration: max(duration.isFinite ? duration : 0.2, 0.2),
-                pixelWidth: Int(abs(size.width)),
-                pixelHeight: Int(abs(size.height)),
-                screenFile: "takes/\(folder.lastPathComponent)/screen.mov",
-                cameraFile: FileManager.default.fileExists(atPath: folder.appendingPathComponent("camera.mov").path) ? "takes/\(folder.lastPathComponent)/camera.mov" : nil,
-                microphoneFile: FileManager.default.fileExists(atPath: folder.appendingPathComponent("microphone.m4a").path) ? "takes/\(folder.lastPathComponent)/microphone.m4a" : nil,
-                systemAudioFile: "takes/\(folder.lastPathComponent)/screen.mov",
-                cursor: cursor
-            )
-            if document.take(id: takeID) == nil {
-                document.appendRecording(take)
-                seek(to: document.timeline.outputStart(ofClipAt: document.timeline.clips.count - 1))
-                inspector = .frame
-                showRecorder = false
-                lastError = nil
+            // Older versions used a different UUID for the folder and the take.
+            if film.take(id: recovered.take.id) == nil,
+               !film.takes.contains(where: { $0.screenFile == recovered.take.screenFile }) {
+                film.appendRecording(recovered.take)
+                var finish = film.resolvedFinish
+                finish.playhead = film.timeline.outputStart(ofClipAt: film.timeline.clips.count - 1)
+                film.finish = finish
             }
-            try? FileManager.default.removeItem(at: marker)
-            try? save()
+            try writeManifest(film, at: target)
+            try recovered.markSaved()
+            returnToWindow()
+            resetFilmTools()
+            undoStack.removeAll()
+            redoStack.removeAll()
+            projectURL = target
+            document = film
+            savedDocument = film
+            inspector = .frame
+            showRecorder = false
+            selectedZoomID = nil
+            selectedLayoutID = nil
+            seek(to: film.resolvedFinish.playhead)
+            rememberRecent(target)
             refreshWaveform()
+            lastError = nil
             statusMessage = "Recovered the interrupted take."
-            return
+            recoverInterruptedTakes()
+        } catch {
+            lastError = error.localizedDescription
         }
-        statusMessage = "No interrupted take was found in this film."
     }
 
     private func lastLookURL(legacy: Bool = false) -> URL {

@@ -99,7 +99,12 @@ public enum RedactionScanner {
         var result = ""
         var cursor = text.startIndex
         for match in matches {
-            if match.range.lowerBound < cursor { continue }
+            if match.range.lowerBound < cursor {
+                // Overlapping phone/email/secret matches must hide the entire
+                // union rather than exposing the tail of the longer match.
+                cursor = max(cursor, match.range.upperBound)
+                continue
+            }
             result += text[cursor..<match.range.lowerBound]
             result += "••••"
             cursor = match.range.upperBound

@@ -27,6 +27,13 @@ struct RecordSheet: View {
     @State private var showNotes = false
     @State private var audioApp = ""
     private var audioApps: [SCRunningApplication] { model.audioApps }
+    private var soundOptions: [(String, String)] {
+        var options = [("", "Every app")] + audioApps.map { ($0.bundleIdentifier, $0.applicationName) }
+        if !options.contains(where: { $0.0 == audioApp }) {
+            options.append((audioApp, "Unavailable · Choose another"))
+        }
+        return options
+    }
     @State private var areaWidth = 1280.0
     @State private var areaHeight = 720.0
     @State private var useTypedArea = false
@@ -94,7 +101,7 @@ struct RecordSheet: View {
                             }.padding(.bottom, 8)
                         }
                         Divider()
-                        input("Mac audio · Apps and system", "speaker.wave.2", $systemAudio)
+                        input("Mac audio · Apps and system", "speaker.wave.2", mode == .device ? .constant(false) : $systemAudio)
                             .disabled(mode == .device)
                         Divider()
                         input("Camera", "video", $camera)
@@ -180,7 +187,6 @@ struct RecordSheet: View {
         let active = mode == value
         return Button {
             mode = value
-            if value == .device { systemAudio = false }
         } label: {
             VStack(spacing: 6) {
                 Image(systemName: icon).font(.system(size: 20)).frame(height: 24)
@@ -215,7 +221,7 @@ struct RecordSheet: View {
                 Text("Connect an iPhone or iPad with a cable to record its screen.")
             } else {
                 PeloraMenu(
-                    title: "Device", selection: $deviceID, options: devices.map { ($0.uniqueID, $0.localizedName) })
+                    title: "Device", selection: $deviceID, options: deviceOptions(devices, selected: deviceID))
             }
         } else if loading {
             HStack {
@@ -291,9 +297,7 @@ struct RecordSheet: View {
         model.lastError = nil
         do {
             guard let filter = try await SystemSharePicker().choose(window: mode == .window) else { return }
-            var chosen = options(target: .shared(filter))
-            // A scoped grant cannot be used to enumerate other applications.
-            chosen.audioAppBundleIDs = []
+            let chosen = options(target: .shared(filter))
             if filter.style == .display { model.showNotes = false }
             await model.startRecording(chosen)
         } catch {
@@ -399,6 +403,24 @@ struct RecordSheet: View {
     }
 
     private func beginRecording() {
+        guard !model.busy, !picking else { return }
+        if microphone, !microphoneID.isEmpty, !microphones.contains(where: { $0.uniqueID == microphoneID }) {
+            advanced = true
+            model.lastError = RecorderError.microphoneUnavailable.localizedDescription
+            return
+        }
+        if camera, !cameras.contains(where: { $0.uniqueID == cameraID }) {
+            advanced = true
+            model.lastError = RecorderError.cameraUnavailable.localizedDescription
+            return
+        }
+        // Losing access to an app must not silently switch capture to every app.
+        if mode != .device, systemAudio, !audioApp.isEmpty,
+           usePicker || !audioApps.contains(where: { $0.bundleIdentifier == audioApp }) {
+            advanced = true
+            model.lastError = RecorderError.audioAppUnavailable.localizedDescription
+            return
+        }
         Task {
             if usePicker { await startWithPicker() }
             else { await start() }
@@ -413,9 +435,17 @@ struct RecordSheet: View {
         }
     }
 
+    private func deviceOptions(_ sources: [AVCaptureDevice], selected: String) -> [(String, String)] {
+        var options = sources.map { ($0.uniqueID, $0.localizedName) }
+        if !selected.isEmpty, !sources.contains(where: { $0.uniqueID == selected }) {
+            options.insert((selected, "Disconnected · Choose another"), at: 0)
+        }
+        return options
+    }
+
     private func refreshCameras() {
         cameras = WebcamRecorder.cameras()
-        if !cameras.contains(where: { $0.uniqueID == cameraID }) { cameraID = cameras.first?.uniqueID ?? "" }
+        if cameraID.isEmpty { cameraID = cameras.first?.uniqueID ?? "" }
     }
 
     @ViewBuilder private var optionsView: some View {
@@ -438,15 +468,15 @@ struct RecordSheet: View {
             PeloraMenu(
                 title: "Microphone",
                 selection: $microphoneID,
-                options: microphones.map { ($0.uniqueID, $0.localizedName) }
+                options: deviceOptions(microphones, selected: microphoneID)
             )
             PeloraToggle(title: "Stereo microphone", isOn: $stereo)
         }
-        if screen, systemAudio, !audioApps.isEmpty {
+        if mode != .device, systemAudio, !audioApps.isEmpty || !audioApp.isEmpty {
             PeloraMenu(
                 title: "Sound from",
                 selection: $audioApp,
-                options: [("", "Every app")] + audioApps.map { ($0.bundleIdentifier, $0.applicationName) }
+                options: soundOptions
             )
         }
         if camera {
@@ -454,7 +484,7 @@ struct RecordSheet: View {
                 PeloraMenu(
                     title: "Camera",
                     selection: $cameraID,
-                    options: cameras.map { ($0.uniqueID, $0.localizedName) }
+                    options: deviceOptions(cameras, selected: cameraID)
                 )
             }
             PeloraMenu(
@@ -470,7 +500,8 @@ struct RecordSheet: View {
             Text("Use Pelora in the menu bar to pause, finish or bring back the controls.")
                 .font(PeloraTheme.label).foregroundStyle(PeloraTheme.mute).fixedSize(horizontal: false, vertical: true)
         }
-        PeloraToggle(title: "Hide desktop icons", isOn: $hideDesktop)
+        PeloraToggle(title: "Hide desktop icons", isOn: mode == .device || mode == .window ? .constant(false) : $hideDesktop)
+            .disabled(mode == .device || mode == .window)
         if !usePicker {
             PeloraToggle(title: "Leave notifications out", isOn: $excludeNotifications)
         }
@@ -489,8 +520,8 @@ struct RecordSheet: View {
         devices = DeviceRecorder.connectedDevices()
         microphones = MicrophoneRecorder.devices()
         refreshCameras()
-        if !devices.contains(where: { $0.uniqueID == deviceID }) { deviceID = devices.first?.uniqueID ?? "" }
-        if !microphones.contains(where: { $0.uniqueID == microphoneID }) {
+        if deviceID.isEmpty { deviceID = devices.first?.uniqueID ?? "" }
+        if microphoneID.isEmpty {
             microphoneID = AVCaptureDevice.default(for: .audio)?.uniqueID ?? ""
         }
         await model.refreshSources(force: force || requested)
@@ -499,7 +530,6 @@ struct RecordSheet: View {
             displayID = model.displays.first?.displayID ?? 0
         }
         if !model.windows.contains(where: { $0.windowID == windowID }) { windowID = model.windows.first?.windowID ?? 0 }
-        if !audioApps.contains(where: { $0.bundleIdentifier == audioApp }) { audioApp = "" }
     }
 
     private var canStart: Bool {
@@ -556,7 +586,7 @@ struct RecordSheet: View {
         return RecordingOptions(
             target: target,
             microphone: microphone,
-            systemAudio: systemAudio,
+            systemAudio: systemAudio && mode != .device,
             camera: camera,
             countdown: countdown,
             fps: 60,
@@ -565,8 +595,8 @@ struct RecordSheet: View {
             cameraHeight: cameraHeight,
             cameraID: cameraID.isEmpty ? nil : cameraID,
             excludeNotifications: excludeNotifications,
-            hideDesktopIcons: hideDesktop,
-            audioAppBundleIDs: audioApp.isEmpty ? [] : [audioApp]
+            hideDesktopIcons: hideDesktop && (mode == .display || mode == .area),
+            audioAppBundleIDs: systemAudio && mode != .device && !audioApp.isEmpty ? [audioApp] : []
         )
     }
 }

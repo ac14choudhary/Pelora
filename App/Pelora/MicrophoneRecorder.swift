@@ -29,8 +29,13 @@ final class MicrophoneRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDe
         session.beginConfiguration()
         session.inputs.forEach { session.removeInput($0) }
         session.outputs.forEach { session.removeOutput($0) }
-        let chosen = deviceID.flatMap { id in Self.devices().first { $0.uniqueID == id } }
-        guard let device = chosen ?? AVCaptureDevice.default(for: .audio) else {
+        let selected: AVCaptureDevice?
+        if let deviceID {
+            selected = Self.devices().first { $0.uniqueID == deviceID }
+        } else {
+            selected = AVCaptureDevice.default(for: .audio)
+        }
+        guard let device = selected else {
             session.commitConfiguration()
             throw RecorderError.microphoneUnavailable
         }
@@ -62,6 +67,7 @@ final class MicrophoneRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDe
 
         try prepareWriter(to: url, stereo: stereo)
         session.startRunning()
+        guard session.isRunning else { throw RecorderError.microphoneUnavailable }
     }
 
     func prepareWriter(to url: URL, stereo: Bool) throws {
@@ -108,6 +114,9 @@ final class MicrophoneRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDe
         lock.lock()
         writer = nil
         input = nil
+        clock = nil
+        started = false
+        peakLevel = 0
         lock.unlock()
     }
 

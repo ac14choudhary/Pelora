@@ -63,6 +63,11 @@ public struct ExportSpec: Equatable, Sendable, Codable {
     public var proresProfile: ProResProfile
     /// Zero repeats indefinitely, positive values are extra plays after the first.
     public var gifRepeats: Int = 0
+    /// Keep the movie rate intact when switching between GIF and video.
+    public var gifFPS: Int?
+    public var gifFrameRate: Int {
+        min(max(gifFPS ?? fps, 8), quality == .draft ? 10 : 15)
+    }
 
     public init(
         format: ExportFormat = .mp4,
@@ -82,10 +87,15 @@ public struct ExportSpec: Equatable, Sendable, Codable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        gifFPS = try container.decodeIfPresent(Int.self, forKey: .gifFPS)
         gifRepeats = try container.decodeIfPresent(Int.self, forKey: .gifRepeats) ?? 0
         format = try container.decodeIfPresent(ExportFormat.self, forKey: .format) ?? .mp4
         longEdge = try container.decodeIfPresent(Int.self, forKey: .longEdge) ?? 1920
         fps = try container.decodeIfPresent(Int.self, forKey: .fps) ?? 60
+        guard (2...16_384).contains(longEdge), (1...240).contains(fps) else {
+            throw DecodingError.dataCorrupted(.init(codingPath: decoder.codingPath,
+                debugDescription: "Invalid film dimensions or frame rate."))
+        }
         quality = try container.decodeIfPresent(ExportQuality.self, forKey: .quality) ?? .high
         copyToClipboard = try container.decodeIfPresent(Bool.self, forKey: .copyToClipboard) ?? false
         proresProfile = try container.decodeIfPresent(ProResProfile.self, forKey: .proresProfile) ?? .standard

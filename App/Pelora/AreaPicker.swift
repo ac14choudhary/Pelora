@@ -6,7 +6,8 @@ enum AreaPicker {
     private static var active: AreaPickerController?
 
     static func pick() async -> (displayID: CGDirectDisplayID, rect: CGRect)? {
-        await withCheckedContinuation { continuation in
+        guard active == nil else { return nil }
+        return await withCheckedContinuation { continuation in
             let controller = AreaPickerController { result in
                 active = nil
                 continuation.resume(returning: result)
@@ -45,7 +46,7 @@ private final class AreaPickerController {
             let flipped = CGRect(x: mapped.x, y: mapped.y, width: mapped.width, height: mapped.height)
             self.finish((displayID, flipped))
         }
-        let window = NSWindow(
+        let window = AreaPickerWindow(
             contentRect: screen.frame,
             styleMask: .borderless,
             backing: .buffered,
@@ -70,6 +71,11 @@ private final class AreaPickerController {
     }
 }
 
+// Borderless windows normally refuse key status, leaving Escape unreachable.
+private final class AreaPickerWindow: NSWindow {
+    override var canBecomeKey: Bool { true }
+}
+
 private final class AreaPickerView: NSView {
     var onComplete: ((CGRect) -> Void)?
     var onCancel: (() -> Void)?
@@ -92,7 +98,7 @@ private final class AreaPickerView: NSView {
             y: min(start.y, point.y),
             width: abs(point.x - start.x),
             height: abs(point.y - start.y)
-        )
+        ).intersection(bounds)
         needsDisplay = true
     }
 

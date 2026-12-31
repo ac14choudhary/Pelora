@@ -24,12 +24,11 @@ final class DeviceRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         session.beginConfiguration()
         session.inputs.forEach { session.removeInput($0) }
         session.outputs.forEach { session.removeOutput($0) }
-        guard let device = Self.connectedDevices().first(where: { $0.uniqueID == uniqueID }) ?? Self.connectedDevices().first else {
+        guard let device = Self.connectedDevices().first(where: { $0.uniqueID == uniqueID }) else {
             session.commitConfiguration()
             throw RecorderError.deviceUnavailable
         }
-        let input = try AVCaptureDeviceInput(device: device)
-        guard session.canAddInput(input) else {
+        guard let input = try? AVCaptureDeviceInput(device: device), session.canAddInput(input) else {
             session.commitConfiguration()
             throw RecorderError.deviceUnavailable
         }
@@ -50,12 +49,17 @@ final class DeviceRecorder: NSObject, AVCaptureVideoDataOutputSampleBufferDelega
         pixelHeight = max(Int(dimensions.height), 2) & ~1
         writer = try MovieWriter(url: url, width: pixelWidth, height: pixelHeight, fps: 30, includeAudio: false)
         session.startRunning()
+        guard session.isRunning else { throw RecorderError.deviceUnavailable }
     }
 
     func stop() async {
-        session.stopRunning()
+        if session.isRunning { session.stopRunning() }
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume() }
+        }
         await writer?.finish(at: clock?.now() ?? 0)
         writer = nil
+        clock = nil
     }
 
     func captureOutput(

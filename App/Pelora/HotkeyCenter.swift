@@ -35,6 +35,9 @@ final class HotkeyCenter {
                     &hotKeyID
                 )
                 guard status == noErr else { return status }
+                guard hotKeyID.signature == 0x50454C52, (1...3).contains(hotKeyID.id) else {
+                    return OSStatus(eventNotHandledErr)
+                }
                 let center = Unmanaged<HotkeyCenter>.fromOpaque(userData).takeUnretainedValue()
                 let identifier = hotKeyID.id
                 Task { @MainActor in

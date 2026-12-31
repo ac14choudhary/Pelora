@@ -24,7 +24,7 @@ public struct CaptionCue: Equatable, Sendable, Codable, Identifiable {
 
 public enum CaptionEditor {
     public static func cue(at sourceTime: Double, takeID: UUID, cues: [CaptionCue]) -> CaptionCue? {
-        cues.first { $0.takeID == takeID && sourceTime >= $0.sourceStart && sourceTime <= $0.sourceEnd }
+        cues.first { $0.takeID == takeID && sourceTime >= $0.sourceStart && sourceTime < $0.sourceEnd }
     }
 
     /// Turns deleted caption lines into source cuts on the timeline.
@@ -41,31 +41,26 @@ public enum CaptionEditor {
     }
 
     public static func srt(cues: [CaptionCue], timeline: Timeline) -> String {
-        var lines: [String] = []
-        var index = 1
-        for cue in cues.sorted(by: { $0.sourceStart < $1.sourceStart }) {
-            let spans = timeline.outputSpans(
-                takeID: cue.takeID,
-                sourceStart: cue.sourceStart,
-                sourceEnd: cue.sourceEnd
-            )
-            for span in spans where span.end > span.start {
-                lines.append("\(index)")
-                lines.append("\(stamp(span.start)) --> \(stamp(span.end))")
-                lines.append(cue.text)
-                lines.append("")
-                index += 1
+        // A source cue can occur more than once and different takes start
+        // their own clocks at zero. Sort the final spans on the film clock.
+        var entries: [(start: Int, end: Int, text: String)] = []
+        for cue in cues {
+            let text = cue.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            for span in timeline.outputSpans(takeID: cue.takeID, sourceStart: cue.sourceStart, sourceEnd: cue.sourceEnd) {
+                let start = Int((span.start * 1000).rounded())
+                let end = max(start + 1, Int((span.end * 1000).rounded()))
+                entries.append((start, end, text))
             }
         }
-        return lines.joined(separator: "\n")
+        entries.sort { $0.start < $1.start }
+        return entries.enumerated().map { index, entry in
+            "\(index + 1)\n\(stamp(entry.start)) --> \(stamp(entry.end))\n\(entry.text)\n"
+        }.joined(separator: "\n")
     }
 
-    private static func stamp(_ time: Double) -> String {
-        let total = max(0, time)
-        let hours = Int(total) / 3600
-        let minutes = (Int(total) % 3600) / 60
-        let seconds = Int(total) % 60
-        let millis = Int((total - MathSupport.floor(total)) * 1000)
-        return String(format: "%02d:%02d:%02d,%03d", hours, minutes, seconds, millis)
+    private static func stamp(_ millis: Int) -> String {
+        let seconds = millis / 1000
+        return String(format: "%02d:%02d:%02d,%03d", seconds / 3600, seconds / 60 % 60, seconds % 60, millis % 1000)
     }
 }

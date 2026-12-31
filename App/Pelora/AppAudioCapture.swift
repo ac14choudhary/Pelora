@@ -22,7 +22,7 @@ final class AppAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
         guard let display = content.displays.first else { throw RecorderError.noDisplay }
         let apps = content.applications.filter { bundleIDs.contains($0.bundleIdentifier) }
-        guard !apps.isEmpty else { throw RecorderError.noDisplay }
+        guard !apps.isEmpty else { throw RecorderError.audioAppUnavailable }
         let filter = SCContentFilter(display: display, including: apps, exceptingWindows: [])
         let configuration = SCStreamConfiguration()
         configuration.width = 2
@@ -42,7 +42,8 @@ final class AppAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
             AVEncoderBitRateKey: 192_000
         ])
         input.expectsMediaDataInRealTime = true
-        if writer.canAdd(input) { writer.add(input) }
+        guard writer.canAdd(input) else { throw RecorderError.writerFailed }
+        writer.add(input)
         self.writer = writer
         self.input = input
 
@@ -55,6 +56,9 @@ final class AppAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
     func stop() async {
         try? await stream?.stopCapture()
         stream = nil
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume() }
+        }
         let snapshot = snapshotWriter()
         if snapshot.started, let writer = snapshot.writer, writer.status == .writing {
             snapshot.input?.markAsFinished()
@@ -69,7 +73,7 @@ final class AppAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         defer { lock.unlock() }
         guard let writer, let input else { return }
         if !started {
-            writer.startWriting()
+            guard writer.startWriting() else { return }
             writer.startSession(atSourceTime: .zero)
             started = true
         }
@@ -86,6 +90,8 @@ final class AppAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unchec
         lock.lock()
         writer = nil
         input = nil
+        clock = nil
+        started = false
         lock.unlock()
     }
 }

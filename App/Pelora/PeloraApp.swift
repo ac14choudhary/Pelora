@@ -3,6 +3,7 @@ import SwiftUI
 
 @main
 struct PeloraApp: App {
+    @NSApplicationDelegateAdaptor(PeloraDelegate.self) private var delegate
     @State private var model = AppModel.shared
 
     var body: some Scene {
@@ -94,13 +95,13 @@ struct PeloraApp: App {
             CommandMenu("Take") {
                 Button("Record Screen…") { model.presentRecorder() }.disabled(model.busy)
                 Button(model.isPaused ? "Resume Take" : "Pause Take") { model.togglePause() }
-                    .disabled(!model.isRecording)
+                    .disabled(!model.isRecording || model.isStopping)
                 Button("Finish Take") {
                     Task { await model.finishRecording() }
                 }
-                .disabled(!model.isRecording)
+                .disabled(!model.isRecording || model.isStopping)
                 Button("Flag This Moment") { model.flagMoment() }
-                    .disabled(!model.isRecording)
+                    .disabled(!model.isRecording || model.isStopping)
                 Divider()
                 Button("Split at Playhead") { model.splitAtPlayhead() }.disabled(model.usesLauncher || !model.canSplit)
                     .keyboardShortcut("b")
@@ -144,7 +145,7 @@ struct PeloraApp: App {
             Button(model.isPaused ? "Resume" : "Pause") {
                 model.togglePause()
             }
-            .disabled(!model.isRecording)
+            .disabled(!model.isRecording || model.isStopping)
             if model.isRecording {
                 Button(model.recordingBarVisible ? "Hide recording controls" : "Show recording controls") {
                     model.setRecordingBarVisible(!model.recordingBarVisible)
@@ -160,6 +161,43 @@ struct PeloraApp: App {
             Button("Open Film…") { model.openProject() }.disabled(model.busy)
             Button("Export…") { model.showExporter = true }
                 .disabled(!model.canExport)
+        }
+    }
+}
+
+/// Closing the window leaves the menu-bar editor alive. Quitting the process
+/// must also save any pending edits, including a take that just finished.
+@MainActor
+private final class PeloraDelegate: NSObject, NSApplicationDelegate {
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        let model = AppModel.shared
+        if model.isRecording && !model.isStopping {
+            Task { @MainActor in
+                await model.finishRecording()
+                sender.reply(toApplicationShouldTerminate: model.lastError == nil && self.save(model))
+            }
+            return .terminateLater
+        }
+        if model.busy {
+            let alert = NSAlert()
+            alert.messageText = "Pelora is still working"
+            alert.informativeText = "Wait for the current operation to finish before quitting."
+            alert.runModal()
+            return .terminateCancel
+        }
+        return save(model) ? .terminateNow : .terminateCancel
+    }
+
+    private func save(_ model: AppModel) -> Bool {
+        do {
+            try model.savePendingChanges()
+            return true
+        } catch {
+            let alert = NSAlert(error: error)
+            alert.messageText = "Couldn’t save the film before quitting"
+            alert.addButton(withTitle: "Keep editing")
+            alert.addButton(withTitle: "Quit without saving")
+            return alert.runModal() == .alertSecondButtonReturn
         }
     }
 }
