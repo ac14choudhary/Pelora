@@ -117,6 +117,7 @@ struct TakeRail: View {
         }
         .buttonStyle(.plain)
         .onHover { hoveringID = $0 ? clip.id : (hoveringID == clip.id ? nil : hoveringID) }
+        .contextMenu { ClipActions(model: model, clip: clip) }
         .accessibilityLabel("Clip \(number), \(title)")
         .accessibilityValue(detail)
         .accessibilityAddTraits(selected ? .isSelected : [])

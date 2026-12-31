@@ -165,12 +165,30 @@ float paintAt(texture2d<float, access::read> map, int2 p) {
 kernel void finishMeadow(texture2d<float, access::write> result [[texture(0)]],
                          texture2d<float, access::read> picture [[texture(1)]],
                          texture2d<float, access::read> heightMap [[texture(2)]],
+                         constant uint &grade [[buffer(0)]],
                          uint2 gid [[thread_position_in_grid]]) {
+  uint2 destination = gid;
+  if (grade != 0) gid.x = result.get_width() - gid.x - 1;
   int2 p = int2(gid);
   float h = result.get_height();
   float uThread = max(2.6, h / 270.0);
   float uBump = min(2.4, h * 0.00204), uWeave = 0.05, uRelief = 0.81;
   float3 colour = picture.read(gid).rgb;
+  if (grade == 1) {
+    // Poppies become violet, grass cools to sage and the sky takes on a dusty pink.
+    float bloom = smoothstep(.04, .35, colour.r - colour.g);
+    float3 lilac = float3(.53, .25, .92) * colour.r + float3(.32, .80, .37) * colour.g;
+    float3 morning = colour * float3(.91, .97, 1.0) + float3(.13, .02, .06);
+    colour = mix(morning, lilac, bloom);
+  } else if (grade == 2) {
+    float luma = dot(colour, float3(.26, .6, .14));
+    float3 ochre = mix(float3(.13, .05, .12), float3(.92, .49, .09), smoothstep(.06, .78, luma));
+    colour = mix(ochre, float3(1.0, .9, .57), smoothstep(.67, .99, luma)) + .18 * (colour - luma);
+  } else if (grade == 3) {
+    float luma = dot(colour, float3(.26, .6, .14));
+    float3 mist = mix(float3(.07, .19, .32), float3(.65, .84, .89), smoothstep(.04, .5, luma));
+    colour = mix(mist, float3(.99, .98, .94), smoothstep(.33, .89, luma)) + .18 * (colour - luma);
+  }
   float paint = paintAt(heightMap, p);
   float left = paintAt(heightMap, p - int2(1,0)), right = paintAt(heightMap, p + int2(1,0));
   float up = paintAt(heightMap, p - int2(0,1)), down = paintAt(heightMap, p + int2(0,1));
@@ -199,5 +217,5 @@ kernel void finishMeadow(texture2d<float, access::write> result [[texture(0)]],
   colour = mix(colour, 1.0 - exp(-(colour - 0.88) / 0.12) * 0.12, step(0.88, colour));
   // Half a step of noise keeps soft skies from banding.
   colour += (brushHash(float2(gid)) - brushHash(float2(gid) + 71.3)) / 510.0;
-  result.write(float4(colour, 1), gid);
+  result.write(float4(colour, 1), destination);
 }

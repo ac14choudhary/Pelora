@@ -1,6 +1,12 @@
 import AVFoundation
 import Foundation
 
+struct TakeWaveform {
+    var microphone: [Float] = []
+    var video: [Float] = []
+    var isEmpty: Bool { microphone.isEmpty && video.isEmpty }
+}
+
 enum WaveformSampler {
     #if compiler(>=6.2)
     @concurrent

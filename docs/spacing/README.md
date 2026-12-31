@@ -209,3 +209,21 @@ All figures are macOS points from native content views rendered at 2×. The guid
 Each 48 pt recent row has 12 pt inner padding on both sides, leaving 672 pt at the default width. A 14 pt title on a 17 pt line shares the row with a 12 pt modification date on a 15 pt line. The list scrolls separately, so the 36 pt error plus a 20 pt gap still leaves one full row at minimum size.
 
 The editor retains its 52 pt toolbar and 12 pt inset. The 36 pt Home button sits 4 pt from the Clips control. Recording setup keeps its 24 pt inset. These examples use synthetic films, simulated permission states and no device input. The offscreen click checks covered import, append, save, reopening a recent film and navigating both ways through recording setup. They substituted a synthetic selection for the system file picker.
+
+## v14 · Motion, pointer, timeline, privacy and audio
+
+Ayush asked for more motion styles and variations, cursor choices and finer sizing. He also wanted room for the video, smoother playback and controls he could identify quickly. Earlier, he could not hear his voice after recording. The new mix controls separate voice from app sound when the take has a microphone track. These examples are ready for review. Ayush has not rated the revised spacing.
+
+| Native example | Before | Available width | What changed |
+| --- | --- | --- | --- |
+| [Six Meadow choices](motion-v14.png) | [Canvas](canvas-v12.png) | 256 pt inside 288 pt | A 32 pt collection menu shares a 36 pt row with star and shuffle buttons. The grid has three columns with 6 pt gutters and 8 pt between rows. |
+| [Pointer at 200%](pointer-v14.png) | [Inspector](inspector-v12.png) | 240 pt inside 272 pt | A 96 pt demo, two rows of six shapes and a 28 pt row for four sizes and reset. |
+| [Timeline at 2×](timeline-v14.png) | [Compact editor](compact-v12.png) | 566 pt with 510 pt for time | Loop and scale fit the 36 pt transport row. The 24 pt seek bar keeps the whole film in view while the lanes zoom. |
+| [Custom phrases](phrases-v14.png) | [Earlier inspector](inspector-v12.png) | 240 pt inside 272 pt | A 56 pt input and two 116 × 32 pt actions separated by 8 pt leave room for the review reminder. |
+| [Film mix](mix-v14.png) | [Earlier sound controls](sound-v11.png) | 240 pt inside 272 pt | Separate clip and film headings distinguish the selected clip from both source levels. |
+
+The 2× SwiftUI captures use macOS points and synthetic inputs. The 16 pt side insets leave the preview at 818 × 460 pt in the 1260 × 760 editor and 566 × 318 pt at 980 × 640. Dotted lines mark alignment. Light guides meet the measured control boxes.
+
+The 11 pt motion names sit on 14 pt lines, 4 pt below each 44 pt thumbnail. The six 36 pt pointer targets in each compact row use 4 pt gutters and leave 4 pt for rounding and flexible columns. At 12 pt, slider labels take 15 pt of height with a 4 pt gap before the 24 pt target. The 12 pt group gaps keep the size choices closer to their slider than to the next switch. Each 14 pt section heading sits in a 44 pt row. The phrase field uses 13 pt text. Its 12 pt helper wraps to two 15 pt lines.
+
+Offscreen input checks covered shape overrides, the size limits and reset, selecting a motion variation, shuffle, loop, selecting clips at two scales, clearing phrases and changing the two audio levels independently. The preview and export checks used synthetic video and tones.

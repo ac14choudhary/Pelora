@@ -77,7 +77,11 @@ struct DashboardView: View {
         .background(PeloraTheme.paper)
         .dropDestination(for: URL.self) { files, _ in
             guard !model.busy, !files.isEmpty, files.allSatisfy(\.isFileURL) else { return false }
-            Task { await model.importVideos(files) }
+            if files.count == 1, let file = files.first, file.pathExtension.lowercased() == "pelora" {
+                model.openRecent(file)
+            } else {
+                Task { await model.importVideos(files) }
+            }
             return true
         } isTargeted: { targeted = $0 }
     }

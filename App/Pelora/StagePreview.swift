@@ -29,7 +29,20 @@ struct StagePreview: View {
                     .resizable()
                     .scaledToFit()
                     .frame(width: canvas.width, height: canvas.height)
+                    .overlay {
+                        if model.finish.socialGuide {
+                            CompositionGuide(guide: model.document.style.framingGuide ?? .standard)
+                                .allowsHitTesting(false)
+                        }
+                    }
                     .clipShape(RoundedRectangle(cornerRadius: PeloraTheme.radiusLarge, style: .continuous))
+                    .contextMenu {
+                        Button("Copy this frame", systemImage: "doc.on.doc") { model.copyCurrentFrame() }
+                            .disabled(!model.canExport)
+                        Button("Quick export…", systemImage: "square.and.arrow.up") {
+                            Task { await model.exportFilm() }
+                        }.disabled(!model.canExport)
+                    }
                     .shadow(color: .black.opacity(0.12), radius: 18, y: 8)
             } else if previewState.loading {
                 ProgressView().controlSize(.small)
@@ -60,6 +73,24 @@ struct StagePreview: View {
             return CGSize(width: maxHeight * ratio, height: maxHeight)
         }
         return CGSize(width: maxWidth, height: maxWidth / ratio)
+    }
+}
+
+/// Editor-only. The media renderer is also used for frame copies and export.
+private struct CompositionGuide: View {
+    let guide: FramingGuide
+
+    var body: some View {
+        Canvas { context, size in
+            let inset = guide.safeArea
+            let safe = CGRect(x: size.width * inset.x, y: size.height * inset.y,
+                              width: size.width * inset.width, height: size.height * inset.height)
+            var overlay = Path(CGRect(origin: .zero, size: size))
+            overlay.addRect(safe)
+            context.fill(overlay, with: .color(.black.opacity(0.35)), style: FillStyle(eoFill: true))
+            context.stroke(Path(safe), with: .color(.white.opacity(0.95)), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+        }
+        .accessibilityLabel("Safe area for " + guide.rawValue)
     }
 }
 

@@ -75,6 +75,16 @@ final class AppModel {
     var isPaused = false
     var elapsed: Double = 0
     var exportProgress: Double = 0
+    private var exportStarted = Date()
+
+    var exportStatus: String {
+        let percent = min(100, max(0, Int(exportProgress * 100)))
+        guard exportProgress >= 0.03 else { return "Rendering \(percent)%" }
+        let remaining = -exportStarted.timeIntervalSinceNow * (1 - exportProgress) / exportProgress
+        guard remaining > 1 else { return "Finishing export…" }
+        let seconds = Int(remaining.rounded(.up))
+        return "Rendering \(percent)% · About \(seconds / 60)m \(seconds % 60)s left"
+    }
     var isExporting = false
     var showRecorder = false
     var showExporter = false
@@ -92,7 +102,24 @@ final class AppModel {
     var notesScroll = 0.0
     var showCommandMenu = false
     var commandQuery = ""
-    var waveform: [Float] = []
+    var waveforms: [UUID: TakeWaveform] = [:]
+    var viewport = TimelineViewport()
+    var repeatPreview = false
+    var copiedClip: Clip?
+    var copiedZoom: ZoomSegment?
+    var canExport: Bool {
+        workspace == .editor && !busy && !isScanningText && !isTranscribing && !document.timeline.clips.isEmpty
+    }
+
+    private func resetFilmTools() {
+        resetPrivacySession()
+        viewport = TimelineViewport()
+        repeatPreview = false
+        copiedClip = nil
+        copiedZoom = nil
+        waveforms.removeAll()
+    }
+
     var showsClips = true
     var showsTimelineTracks = true
     var showsInspector = true
@@ -129,6 +156,7 @@ final class AppModel {
             }
         }
         if !document.takes.isEmpty || projectURL != nil {
+            resetFilmTools()
             projectURL = nil
             document = ProjectDocument(name: "Untitled film")
             if persistsPreferences { applyLastLookIfEmpty() }
@@ -288,11 +316,11 @@ final class AppModel {
         statusMessage = "Edit redone."
     }
 
+    private var recordingFlags: [Double] = []
+
     func flagMoment() {
-        guard isRecording else { return }
-        var finish = document.resolvedFinish
-        finish.flags.append(capture.elapsed)
-        document.finish = finish
+        guard isRecording, !isStopping else { return }
+        recordingFlags.append(capture.elapsed)
         statusMessage = "Flagged \(String(format: "%.1f", capture.elapsed))s."
     }
 
@@ -377,6 +405,7 @@ final class AppModel {
             let project = try ensureProject()
             mainWindow?.orderOut(nil)
             lastRecordingOptions = options
+            recordingFlags.removeAll()
             try await capture.start(options, into: project)
             PermissionCenter.log.notice("Capture started.")
             elapsed = 0
@@ -437,7 +466,12 @@ final class AppModel {
         do {
             let index = document.takes.count + 1
             let finished = try await capture.stop(name: "Take \(index)")
+            let offset = document.timeline.outputDuration
             document.appendRecording(finished.take)
+            if !recordingFlags.isEmpty {
+                finish.flags.append(contentsOf: recordingFlags.map { offset + min($0, finished.take.duration) })
+                recordingFlags.removeAll()
+            }
             inspector = .frame
             selectedClipID = document.timeline.clips.last?.id
             selectedZoomID = nil
@@ -753,7 +787,10 @@ final class AppModel {
         playhead = min(end, next)
         lastPlaybackTick = now
         followPlayhead()
-        if playhead >= end { stopPlayback() }
+        if playhead >= end {
+            stopPlayback()
+            if repeatPreview && end > 0 { togglePlayback() }
+        }
     }
 
     func stopPlayback() {
@@ -796,13 +833,9 @@ final class AppModel {
     }
 
     func setSelectedSpeed(_ speed: Double) {
-        guard let index = selectedClipIndex, let clip = selectedClip else { return }
+        guard let id = selectedClipID else { return }
         stopPlayback()
-        let start = document.timeline.outputStart(ofClipAt: index)
-        let elapsed = max(0, min(playhead - start, clip.outputDuration))
-        document.timeline.setSpeed(clipID: clip.id, speed: speed)
-        let updated = document.timeline.clips[index]
-        playhead = start + min(max(0, updated.outputDuration - 0.0001), elapsed * clip.speed / updated.speed)
+        playhead = document.changeSpeeds(of: [id], to: speed, playhead: playhead)
     }
 
     func addManualZoom() {
@@ -834,18 +867,26 @@ final class AppModel {
         seek(to: playhead)
     }
 
+    var captionLocaleID = ""
+    private(set) var isTranscribing = false
+
     func generateCaptions() async {
+        guard !isTranscribing, !busy else { return }
         let take = selectedClip.flatMap { document.take(id: $0.takeID) } ?? document.takes.last
         guard let take else { return }
         let project = projectURL
         let audioName = take.microphoneFile ?? take.screenFile
         guard let project else { return }
+        isTranscribing = true
+        lastError = nil
+        defer { isTranscribing = false }
         do {
             let cues = try await SpeechCaptioner.transcribe(
                 audioURL: project.appendingPathComponent(audioName),
-                takeID: take.id
+                takeID: take.id, localeID: captionLocaleID
             )
             guard project == projectURL, document.take(id: take.id) != nil else { return }
+            checkpoint()
             document.captions.removeAll { $0.takeID == take.id }
             document.captions.append(contentsOf: cues)
             statusMessage = "Captions were written on this Mac."
@@ -855,22 +896,78 @@ final class AppModel {
         }
     }
 
+    // Transient editor input. Only mask geometry and categories enter the film.
+    var privacyPhraseText = ""
+    @ObservationIgnored private var textScan: Task<Void, Never>?
+    private(set) var textScanProgress: Double?
+    var isScanningText: Bool { textScanProgress != nil }
+
+    func cancelTextScan() {
+        textScan?.cancel()
+        textScan = nil
+        textScanProgress = nil
+    }
+
+    func resetPrivacySession() {
+        cancelTextScan()
+        privacyPhraseText = ""
+    }
+
     func scanCurrentFrameForSecrets() {
-        guard let projectURL,
-              let moment = document.timeline.locate(outputTime: playhead),
-              let take = document.take(id: moment.clip.takeID) else { return }
-        let sampler = MediaSampler()
+        guard let moment = document.timeline.locate(outputTime: playhead) else { return }
+        scanText(in: moment.clip, frameTime: moment.sourceTime)
+    }
+
+    func hideSensitiveOnTake() {
+        guard let clip = selectedClip else { return }
+        scanText(in: clip, frameTime: nil)
+    }
+
+    private func scanText(in clip: Clip, frameTime: Double?) {
+        guard !isScanningText, !busy, let projectURL,
+              let take = document.take(id: clip.takeID) else { return }
+        stopPlayback()
         let url = projectURL.appendingPathComponent(take.screenFile)
-        guard let image = sampler.image(at: moment.sourceTime, url: url) else { return }
-        let masks = VisionRedactor.masks(in: image, takeID: take.id, sourceTime: moment.sourceTime)
-        document.masks.append(contentsOf: masks)
-        var finish = document.resolvedFinish
-        finish.hideSensitive = true
-        document.finish = finish
-        statusMessage = masks.isEmpty ? "No sensitive text stood out on this frame." : "Covered \(masks.count) sensitive regions. Review the film before you share it."
+        let phrases = RedactionScanner.phrases(in: privacyPhraseText)
+        textScanProgress = 0
+        lastError = nil
+        textScan = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                if !Task.isCancelled {
+                    textScanProgress = nil
+                    textScan = nil
+                }
+            }
+            do {
+                let masks = try await PrivacyScanner.textMasks(
+                    url: url, clip: clip, frameTime: frameTime, phrases: phrases
+                ) { [weak self] fraction in
+                    if !Task.isCancelled { self?.textScanProgress = fraction }
+                }
+                guard !Task.isCancelled, self.projectURL == projectURL else { return }
+                guard !busy, document.timeline.clips.contains(clip) else {
+                    statusMessage = "The clip changed or is busy. Scan it again to apply covers."
+                    return
+                }
+                let additions = RedactionScanner.newCovers(masks, existing: document.masks)
+                if !masks.isEmpty, !additions.isEmpty || !finish.hideSensitive {
+                    checkpoint()
+                    document.masks.append(contentsOf: additions)
+                    finish.hideSensitive = true
+                }
+                statusMessage = masks.isEmpty
+                    ? "No matches found. Review the video before sharing."
+                    : "Text scan complete. Review the covers before sharing."
+            } catch {
+                guard !Task.isCancelled, self.projectURL == projectURL else { return }
+                lastError = "The text scan couldn’t finish. Existing covers have been kept."
+            }
+        }
     }
 
     func exportFilm() async {
+        guard canExport else { return }
         stopPlayback()
         guard let projectURL else { return }
         let panel = NSSavePanel()
@@ -878,6 +975,7 @@ final class AppModel {
         panel.nameFieldStringValue = "\(document.name).\(document.export.format.fileExtension)"
         guard panel.runModal() == .OK, let destination = panel.url else { return }
         isExporting = true
+        exportStarted = Date()
         exportProgress = 0
         do {
             try save()
@@ -1044,7 +1142,7 @@ final class AppModel {
     }
 
     func copyCurrentFrame() {
-        guard let projectURL,
+        guard canExport, let projectURL,
               let moment = document.timeline.locate(outputTime: playhead),
               let take = document.take(id: moment.clip.takeID) else { return }
         let sampler = MediaSampler()
@@ -1073,7 +1171,7 @@ final class AppModel {
             name: name,
             style: document.style,
             cursorStyle: document.cursorStyle,
-            finish: document.resolvedFinish,
+            finish: document.resolvedFinish.preservingProjectState(from: .standard),
             export: document.export
         )
         presets.removeAll { $0.name == name }
@@ -1084,9 +1182,16 @@ final class AppModel {
 
     func applyPreset(_ preset: LookPreset) {
         checkpoint()
+        let previousBackground = document.style.background
         document.style = preset.style
+        if preset.style.background.kind == .image {
+            // A look file cannot reference a private asset in another project.
+            document.style.background = previousBackground
+        } else {
+            document.style.background.imageFile = nil
+        }
         document.cursorStyle = preset.cursorStyle
-        document.finish = preset.finish
+        document.finish = preset.finish.preservingProjectState(from: document.resolvedFinish)
         document.export = preset.export
         statusMessage = "Applied “\(preset.name)”."
     }
@@ -1126,16 +1231,23 @@ final class AppModel {
 
     func refreshWaveform() {
         waveformTask?.cancel()
-        waveform = []
-        guard let projectURL,
-              let clip = selectedClip ?? document.timeline.clips.first,
-              let take = document.take(id: clip.takeID) else { return }
-        let file = take.microphoneFile ?? take.systemAudioFile ?? take.screenFile
-        let url = projectURL.appendingPathComponent(file)
+        guard let projectURL else { waveforms = [:]; return }
+        // Each clip uses the corresponding portion of its source waveform. Keep
+        // existing peaks when a new recording is appended to a long project.
+        let missing = document.takes.filter { waveforms[$0.id] == nil }
         waveformTask = Task { [weak self] in
-            let peaks = await WaveformSampler.peaks(url: url)
-            guard !Task.isCancelled else { return }
-            self?.waveform = peaks
+            for take in missing {
+                guard !Task.isCancelled else { return }
+                var peaks = TakeWaveform()
+                if let mic = take.microphoneFile {
+                    peaks.microphone = await WaveformSampler.peaks(url: projectURL.appendingPathComponent(mic), buckets: 4096)
+                }
+                guard !Task.isCancelled else { return }
+                let file = take.systemAudioFile ?? take.screenFile
+                peaks.video = await WaveformSampler.peaks(url: projectURL.appendingPathComponent(file), buckets: 4096)
+                guard !Task.isCancelled else { return }
+                self?.waveforms[take.id] = peaks
+            }
         }
     }
 
@@ -1217,27 +1329,6 @@ final class AppModel {
         }
     }
 
-    func hideSensitiveOnTake() {
-        guard let projectURL,
-              let clip = selectedClip,
-              let take = document.take(id: clip.takeID) else { return }
-        checkpoint()
-        let sampler = MediaSampler()
-        let samples = PrivacyScanner.sensitiveSamples(
-            url: projectURL.appendingPathComponent(take.screenFile),
-            sampler: sampler,
-            start: clip.sourceStart,
-            end: clip.sourceEnd
-        )
-        document.masks.removeAll { $0.takeID == take.id && $0.blur == true && $0.label != "face" && $0.label != "manual" }
-        let masks = RegionTracker.masks(takeID: take.id, samples: samples)
-        document.masks.append(contentsOf: masks)
-        var finish = document.resolvedFinish
-        finish.hideSensitive = true
-        document.finish = finish
-        statusMessage = masks.isEmpty ? "No email, key, or card number stood out on this take." : "Covered \(masks.count) sensitive regions and followed them across the take. Review the film before you share it."
-    }
-
     func addManualMask() {
         guard let moment = document.timeline.locate(outputTime: playhead) else { return }
         checkpoint()
@@ -1259,6 +1350,7 @@ final class AppModel {
         returnToWindow()
         do {
             document = try ProjectPackage.read(from: url)
+            resetFilmTools()
             stopPlayback()
             undoStack.removeAll()
             redoStack.removeAll()
@@ -1355,7 +1447,10 @@ final class AppModel {
         panel.nameFieldStringValue = "\(preset.name).peloralook"
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            let data = try JSONEncoder().encode(preset)
+            var portable = preset
+            portable.finish = preset.finish.preservingProjectState(from: .standard)
+            portable.style.background.imageFile = nil
+            let data = try JSONEncoder().encode(portable)
             try data.write(to: url, options: .atomic)
             statusMessage = "Look saved as a file."
         } catch {
@@ -1364,16 +1459,25 @@ final class AppModel {
     }
 
     func importPresetFile() {
+        guard !busy else { return }
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false
         panel.message = "Choose a Pelora look file."
         guard panel.runModal() == .OK, let url = panel.url else { return }
+        importLook(at: url)
+    }
+
+    func importLook(at url: URL) {
+        guard !busy, url.isFileURL else { return }
         do {
-            let preset = try JSONDecoder().decode(LookPreset.self, from: Data(contentsOf: url))
-            presets.removeAll { $0.name == preset.name }
+            var preset = try JSONDecoder().decode(LookPreset.self, from: Data(contentsOf: url))
+            preset.finish = preset.finish.preservingProjectState(from: .standard)
+            preset.style.background.imageFile = nil
+            presets.removeAll { $0.id == preset.id || $0.name == preset.name }
             presets.append(preset)
-            persistPresets()
+            if persistsPreferences { persistPresets() }
             applyPreset(preset)
+            lastError = nil
         } catch {
             lastError = "That file is not a Pelora look."
         }
@@ -1523,6 +1627,7 @@ final class AppModel {
             }
             try? FileManager.default.removeItem(at: marker)
             try? save()
+            refreshWaveform()
             statusMessage = "Recovered the interrupted take."
             return
         }
@@ -1538,7 +1643,7 @@ final class AppModel {
             name: "Last look",
             style: document.style,
             cursorStyle: document.cursorStyle,
-            finish: document.resolvedFinish,
+            finish: document.resolvedFinish.preservingProjectState(from: .standard),
             export: document.export
         )
         guard let data = try? JSONEncoder().encode(preset) else { return }

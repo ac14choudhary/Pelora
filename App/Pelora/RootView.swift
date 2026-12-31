@@ -30,6 +30,12 @@ struct RootView: View {
                 RecordSheet(model: model)
             } else {
                 editor.background(PlaybackKeys(model: model))
+                    .dropDestination(for: URL.self) { urls, _ in
+                        guard !model.busy, urls.count == 1, let url = urls.first, url.isFileURL,
+                              url.pathExtension.lowercased() == "peloralook" else { return false }
+                        model.importLook(at: url)
+                        return true
+                    }
             }
         }
         .disabled(model.isImporting)
@@ -110,8 +116,8 @@ struct RootView: View {
                 .disabled(model.document.takes.isEmpty).kitTooltip("Save film (⌘S)")
             Button("Export") { model.showExporter = true }
                 .buttonStyle(PeloraButtonStyle(kind: .primary))
-                .disabled(model.busy || model.document.timeline.clips.isEmpty)
-                .kitTooltip("Export film (⌘E)")
+                .disabled(!model.canExport)
+                .kitTooltip(model.isScanningText || model.isTranscribing ? "Wait for processing to finish" : "Export film (⌘E)")
                 .padding(.horizontal, 4)
             Button("Inspector", systemImage: "sidebar.right") { model.showsInspector.toggle() }
                 .kitTooltip(model.showsInspector ? "Hide inspector" : "Show inspector")
@@ -169,6 +175,15 @@ struct RootView: View {
 
     private var statusBar: some View {
         HStack(spacing: 12) {
+            if model.isExporting {
+                Text(model.exportStatus).font(PeloraTheme.caption)
+            } else if model.isTranscribing {
+                ProgressView().controlSize(.mini)
+                Text("Transcribing").font(PeloraTheme.caption)
+            } else if let progress = model.textScanProgress {
+                ProgressView(value: progress).frame(width: 68)
+                Text("Checking text").font(PeloraTheme.caption)
+            }
             Text(model.lastError ?? model.statusMessage)
                 .font(PeloraTheme.caption)
                 .foregroundStyle(model.lastError == nil ? PeloraTheme.mute : PeloraTheme.clayInk)
@@ -214,11 +229,17 @@ private final class KeyCatcher: NSView {
         if monitor == nil {
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, let model = self.model, !model.busy, model.workspace == .editor else { return event }
-                if NSApp.keyWindow?.firstResponder is NSTextView { return event }
-                guard event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty else { return event }
+                guard self.window == event.window, event.window?.attachedSheet == nil,
+                      !(event.window?.firstResponder is NSTextView) else { return event }
+                let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
+                guard modifiers.isEmpty else { return event }
+                if event.keyCode == 123 || event.keyCode == 124 {
+                    model.stepFrame(event.keyCode == 123 ? -1 : 1)
+                    return nil
+                }
                 switch event.charactersIgnoringModifiers {
                 case "k":
-                    model.stopPlayback()
+                    if !event.isARepeat { model.togglePlayback() }
                     return nil
                 case "l":
                     if !model.isPlaying { model.togglePlayback() }

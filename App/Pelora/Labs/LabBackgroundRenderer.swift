@@ -141,13 +141,29 @@ final class LabBackgroundRenderer: @unchecked Sendable {
         let seconds = Float(motion.phase(at: time))
         var params = SIMD4<Float>(Float(w), Float(h), seconds, 0)
         switch motion.preset {
+        // Field IDs are explicit so reordering the picker cannot change a saved film.
         case .drift:     params.w = 0
         case .current:   params.w = 1
         case .eddy:      params.w = 2
-        case .diffusion: params.w = 3
-        case .ribbons:   params.w = 4
-        case .symbols:   params.w = 5
-        case .daisies, .poppies, .night:
+        case .lagoon:    params.w = 3
+        case .saffron:   params.w = 4
+        case .cobalt:    params.w = 5
+        case .diffusion: params.w = 6
+        case .ribbons:   params.w = 7
+        case .symbols:   params.w = 8
+        case .cascade:   params.w = 9
+        case .halo:      params.w = 10
+        case .signal:    params.w = 11
+        case .dawn:      params.w = 12
+        case .aurora:    params.w = 13
+        case .silk:      params.w = 14
+        case .contours:  params.w = 15
+        case .prism:     params.w = 16
+        case .tides:     params.w = 17
+        case .stardust:  params.w = 18
+        case .bokeh:     params.w = 19
+        case .eclipse:   params.w = 20
+        case .daisies, .poppies, .night, .lilac, .honey, .frost:
             if meadow?.preset != motion.preset || meadow?.width != w || meadow?.height != h {
                 meadow = Meadow(device, motion.preset, w, h)
             }
@@ -159,6 +175,8 @@ final class LabBackgroundRenderer: @unchecked Sendable {
             encoder.setComputePipelineState(finish)
             encoder.setTexture(meadow.colour, index: 1)
             encoder.setTexture(meadow.relief, index: 2)
+            var grade = meadow.grade
+            encoder.setBytes(&grade, length: MemoryLayout<UInt32>.size, index: 0)
         } else {
             encoder.setComputePipelineState(fields)
             encoder.setTexture(atlas, index: 1)
@@ -180,6 +198,7 @@ final class LabBackgroundRenderer: @unchecked Sendable {
     private final class Meadow {
         let width: Int, height: Int
         let preset: MotionPreset
+        let grade: UInt32
         let colour: MTLTexture, relief: MTLTexture
         private let ground: MTLTexture, groundRelief: MTLTexture
         private let strokes: MTLBuffer
@@ -192,8 +211,17 @@ final class LabBackgroundRenderer: @unchecked Sendable {
             self.width = width
             self.height = height
             self.preset = preset
+            // Alternate paintings share the original brush geometry. Reflect the
+            // scene and change the lighting and wind without loading new assets.
+            let painting: MotionPreset
+            switch preset {
+            case .lilac: (painting, grade) = (.poppies, 1)
+            case .honey: (painting, grade) = (.daisies, 2)
+            case .frost: (painting, grade) = (.night, 3)
+            default: (painting, grade) = (preset, 0)
+            }
             let orientation = width > height ? "wide" : (width == height ? "square" : "tall")
-            let url = LabBackgroundRenderer.resource("\(preset.rawValue)-\(orientation)", "brushes")
+            let url = LabBackgroundRenderer.resource("\(painting.rawValue)-\(orientation)", "brushes")
             // Tools/generate-meadows.mjs stores RGB, aspect and five stroke counts before the ribbons.
             guard let data = try? Data(contentsOf: url), data.count > 36 else { return nil }
             let header = data.withUnsafeBytes { $0.loadUnaligned(as: SIMD4<Float>.self) }
@@ -265,7 +293,14 @@ final class LabBackgroundRenderer: @unchecked Sendable {
             copy.copy(from: ground, to: colour)
             copy.copy(from: groundRelief, to: relief)
             copy.endEncoding()
-            return layer(3..<5, colour, relief, at: time)
+            let wind: Float
+            switch preset {
+            case .lilac: wind = time * 0.82 + 2.5
+            case .honey: wind = time * 1.12 + 1.8
+            case .frost: wind = time * 0.58 + 4.1
+            default: wind = time
+            }
+            return layer(3..<5, colour, relief, at: wind)
         }
     }
 }

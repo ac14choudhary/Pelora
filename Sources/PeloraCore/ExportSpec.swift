@@ -61,6 +61,8 @@ public struct ExportSpec: Equatable, Sendable, Codable {
     public var quality: ExportQuality
     public var copyToClipboard: Bool
     public var proresProfile: ProResProfile
+    /// Zero repeats indefinitely, positive values are extra plays after the first.
+    public var gifRepeats: Int = 0
 
     public init(
         format: ExportFormat = .mp4,
@@ -80,6 +82,7 @@ public struct ExportSpec: Equatable, Sendable, Codable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        gifRepeats = try container.decodeIfPresent(Int.self, forKey: .gifRepeats) ?? 0
         format = try container.decodeIfPresent(ExportFormat.self, forKey: .format) ?? .mp4
         longEdge = try container.decodeIfPresent(Int.self, forKey: .longEdge) ?? 1920
         fps = try container.decodeIfPresent(Int.self, forKey: .fps) ?? 60

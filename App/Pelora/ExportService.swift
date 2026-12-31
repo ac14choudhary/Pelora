@@ -362,6 +362,7 @@ enum ExportService {
 
     private static func addSoundtrack(to composition: AVMutableComposition, document: ProjectDocument,
                                       projectDirectory: URL, videoDuration: CMTime) async throws -> AVAudioMix? {
+        let finish = document.resolvedFinish
         var cursor = CMTime.zero
         var mixParameters: [AVMutableAudioMixInputParameters] = []
         var cleanedFiles: [URL: URL] = [:]
@@ -377,7 +378,7 @@ enum ExportService {
                 range: sourceRange,
                 at: cursor,
                 speed: clip.speed,
-                volume: clip.volume,
+                volume: clip.volume * finish.videoVolume,
                 into: composition
             ) {
                 mixParameters.append(params)
@@ -388,7 +389,7 @@ enum ExportService {
                     range: sourceRange,
                     at: cursor,
                     speed: clip.speed,
-                    volume: clip.volume,
+                    volume: clip.volume * finish.videoVolume,
                     into: composition
                 ) {
                     mixParameters.append(params)
@@ -397,7 +398,7 @@ enum ExportService {
             if let mic = take.microphoneFile {
                 let originalMic = projectDirectory.appendingPathComponent(mic)
                 var micURL = originalMic
-                if document.resolvedFinish.cleanVoice {
+                if finish.cleanVoice {
                     if let cached = cleanedFiles[originalMic] {
                         micURL = cached
                     } else if let cleaned = try? VoiceCleaner.cleanedCopy(of: originalMic) {
@@ -411,7 +412,7 @@ enum ExportService {
                         range: sourceRange,
                         at: cursor,
                         speed: clip.speed,
-                        volume: clip.volume,
+                        volume: clip.volume * finish.microphoneVolume,
                         into: composition
                     ) {
                         mixParameters.append(params)
@@ -422,7 +423,7 @@ enum ExportService {
                         range: sourceRange,
                         at: cursor,
                         speed: clip.speed,
-                        volume: clip.volume,
+                        volume: clip.volume * finish.microphoneVolume,
                         into: composition
                     ) {
                         mixParameters.append(params)
@@ -434,7 +435,6 @@ enum ExportService {
             cursor = CMTimeAdd(cursor, CMTime(seconds: clip.outputDuration, preferredTimescale: 600))
         }
 
-        let finish = document.resolvedFinish
         if let music = finish.musicFile {
             try await insertLoopedMusic(
                 from: projectDirectory.appendingPathComponent(music),
@@ -502,7 +502,7 @@ enum ExportService {
         guard let destinationRef = CGImageDestinationCreateWithURL(destination as CFURL, UTType.gif.identifier as CFString, frameCount, nil) else {
             throw RecorderError.writerFailed
         }
-        let gifProperties = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary
+        let gifProperties = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: max(0, min(65535, document.export.gifRepeats))]] as CFDictionary
         CGImageDestinationSetProperties(destinationRef, gifProperties)
         let frameProperties = [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: delay]] as CFDictionary
         let sampler = await exportSampler(document, projectDirectory)

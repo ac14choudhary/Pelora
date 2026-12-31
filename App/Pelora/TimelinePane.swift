@@ -6,6 +6,7 @@ struct TimelinePane: View {
     var compact = false
     @State private var hoveringClipID: UUID?
 
+    @State private var pinchStart: Double?
     @State private var trimOrigin: (clip: Clip, total: Double)?
 
     var body: some View {
@@ -36,7 +37,13 @@ struct TimelinePane: View {
                 Button("Add zoom", systemImage: "plus.magnifyingglass") { model.addManualZoom() }
                     .disabled(!model.canAddZoom)
                     .kitTooltip(model.canAddZoom ? "Add zoom at playhead" : "Leave at least 0.1 seconds at the end of the clip to add a zoom.")
+                Button("Loop preview", systemImage: "repeat") { model.repeatPreview.toggle() }
+                    .foregroundStyle(model.repeatPreview ? PeloraTheme.lagoon : PeloraTheme.ink)
+                    .background(model.repeatPreview ? PeloraTheme.press : .clear, in: RoundedRectangle(cornerRadius: 8))
+                    .accessibilityValue(model.repeatPreview ? "On" : "Off")
+                    .kitTooltip(model.repeatPreview ? "Stop looping after this play" : "Loop the preview")
                 Spacer(minLength: 0)
+                timelineScale
                 Text(String(format: "%.2f / %.2f s", model.playhead, model.document.timeline.outputDuration))
                     .fixedSize()
                     .font(PeloraTheme.mono)
@@ -69,10 +76,43 @@ struct TimelinePane: View {
             }
             .padding(.horizontal, 16)
 
-            if model.showsTimelineTracks { tracks }
+            if model.showsTimelineTracks {
+                tracks
+            }
         }
         .padding(.bottom, compact ? 8 : 12)
         .background(PeloraTheme.card)
+        .simultaneousGesture(MagnificationGesture()
+            .onChanged { value in
+                if pinchStart == nil { pinchStart = model.viewport.scale }
+                model.zoomTimeline(to: (pinchStart ?? 1) * value)
+            }
+            .onEnded { _ in pinchStart = nil })
+        .onChange(of: model.playhead) { _, time in
+            if trimOrigin == nil { model.viewport.reveal(time / max(0.001, model.document.timeline.outputDuration)) }
+        }
+        .onChange(of: model.document.timeline.outputDuration) { _, total in
+            if trimOrigin == nil { model.viewport.reveal(model.playhead / max(0.001, total)) }
+        }
+    }
+
+    private var timelineScale: some View {
+        Menu {
+            ForEach([1, 2, 4, 8, 16], id: \.self) { scale in
+                Button(scale == 1 ? "Fit timeline" : "\(scale)×") { model.zoomTimeline(to: Double(scale)) }
+            }
+        } label: {
+            Text(String(format: "%.2g×", model.viewport.scale))
+                .font(.system(size: 12, weight: .medium).monospacedDigit())
+        }
+        .labelStyle(.titleAndIcon)
+        .menuStyle(.borderlessButton)
+        .fixedSize()
+        .padding(.horizontal, 8)
+        .frame(height: 28)
+        .background(PeloraTheme.paper, in: RoundedRectangle(cornerRadius: 6))
+        .accessibilityLabel("Timeline zoom")
+        .kitTooltip("Zoom the timeline around the playhead. Seek still spans the whole film.")
     }
 
     @ViewBuilder private var tracks: some View {
@@ -155,23 +195,18 @@ struct TimelinePane: View {
                 .font(PeloraTheme.caption.weight(.semibold))
                 .foregroundStyle(PeloraTheme.mute)
                 .frame(width: 48, alignment: .leading)
-            GeometryReader { proxy in
-                HStack(alignment: .center, spacing: 1) {
-                    if model.waveform.isEmpty {
-                        Text("No sound track yet")
-                            .font(PeloraTheme.caption)
-                            .foregroundStyle(PeloraTheme.mute)
-                    } else {
-                        ForEach(Array(model.waveform.enumerated()), id: \.offset) { _, peak in
-                            Capsule()
-                                .fill(PeloraTheme.lagoon.opacity(0.7))
-                                .frame(width: max(proxy.size.width / CGFloat(max(model.waveform.count, 1)) - 1, 1), height: max(CGFloat(peak) * 22, 2))
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+            if model.waveforms.values.contains(where: { !$0.isEmpty }) {
+                FilmWaveform(timeline: model.document.timeline, takes: model.document.takes,
+                             peaks: model.waveforms, viewport: model.viewport,
+                             microphoneVolume: model.finish.microphoneVolume, videoVolume: model.finish.videoVolume)
+                    .frame(height: 24)
+                    .clipped()
+            } else {
+                Text("No waveform").font(PeloraTheme.caption)
+                    .foregroundStyle(PeloraTheme.mute)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: 24)
             }
-            .frame(height: 24)
         }
         .padding(.horizontal, 16)
     }
@@ -186,8 +221,13 @@ struct TimelinePane: View {
                 ZStack(alignment: .leading) {
                     RoundedRectangle(cornerRadius: PeloraTheme.radiusSmall, style: .continuous)
                         .fill(PeloraTheme.paper)
+                    let fullWidth = proxy.size.width * model.viewport.scale
                     ZStack(alignment: .leading) { content() }
+                        .frame(width: fullWidth, height: 28, alignment: .leading)
+                        .offset(x: -model.viewport.start * fullWidth)
                         .frame(width: proxy.size.width, height: 28, alignment: .leading)
+                        .clipped()
+                        .contentShape(Rectangle())
                 }
             }
             .frame(height: 28)
@@ -243,6 +283,7 @@ struct TimelinePane: View {
             }
             .contentShape(Rectangle())
             .onTapGesture { model.selectClip(clip.id) }
+            .contextMenu { ClipActions(model: model, clip: clip) }
             .accessibilityAction { model.selectClip(clip.id) }
             .help("Select this clip and jump to its start. Drag the edge handles to trim it.")
             .offset(x: x, y: 1)
@@ -269,7 +310,10 @@ struct TimelinePane: View {
                 case .end: model.trimSelected(sourceEnd: origin.clip.sourceEnd + delta)
                 }
             }
-            .onEnded { _ in trimOrigin = nil }
+            .onEnded { _ in
+                trimOrigin = nil
+                model.viewport.reveal(model.playhead / max(0.001, model.document.timeline.outputDuration))
+            }
     }
 
     private func flagMark(_ time: Double) -> some View {
@@ -308,6 +352,62 @@ struct TimelinePane: View {
             .kitTooltip(help)
             .accessibilityAddTraits(selected ? .isSelected : [])
             .offset(x: x)
+        }
+    }
+}
+
+struct ClipActions: View {
+    let model: AppModel
+    let clip: Clip
+
+    var body: some View {
+        Button("Copy clip settings", systemImage: "doc.on.doc") { model.copyClipSettings(clip) }
+        Button("Paste clip settings", systemImage: "doc.on.clipboard") { model.pasteClipSettings(to: clip.id) }
+            .disabled(model.copiedClip == nil)
+        Divider()
+        Button("Apply speed to all clips", systemImage: "speedometer") { model.applySpeedToAll(clip) }
+            .disabled(!model.document.timeline.clips.contains(where: { $0.speed != clip.speed }))
+    }
+}
+
+private struct FilmWaveform: View {
+    let timeline: Timeline
+    let takes: [Take]
+    let peaks: [UUID: TakeWaveform]
+    let viewport: TimelineViewport
+    let microphoneVolume: Double
+    let videoVolume: Double
+
+    var body: some View {
+        Canvas { context, size in
+            let total = max(timeline.outputDuration, 0.001)
+            let width = size.width * viewport.scale
+            var x = -viewport.start * width
+            var bars = Path()
+            for clip in timeline.clips {
+                let length = width * clip.outputDuration / total
+                defer { x += length }
+                guard x + length > 0, x < size.width, length > 0,
+                      let data = peaks[clip.takeID], !data.isEmpty,
+                      let take = takes.first(where: { $0.id == clip.takeID }), take.duration > 0 else { continue }
+                for point in stride(from: max(0, x), to: min(size.width, x + length), by: 3) {
+                    func level(_ samples: [Float], volume: Double) -> Double {
+                        guard volume > 0, !samples.isEmpty else { return 0 }
+                        func index(at position: Double) -> Int {
+                            let time = clip.sourceStart + clip.sourceDuration * min(1, (position - x) / length)
+                            return min(samples.count - 1, max(0, Int(time / take.duration * Double(samples.count))))
+                        }
+                        let first = index(at: point), last = index(at: point + 3)
+                        return Double(samples[first...max(first, last)].max() ?? 0) * volume
+                    }
+                    let peak = max(level(data.microphone, volume: microphoneVolume),
+                                   level(data.video, volume: videoVolume)) * clip.volume
+                    let h = max(2, min(1, peak) * (size.height - 2))
+                    bars.addRect(CGRect(x: point, y: (size.height - h) / 2,
+                                        width: min(x + length - point, 2), height: h))
+                }
+            }
+            context.fill(bars, with: .color(PeloraTheme.lagoon.opacity(0.72)))
         }
     }
 }

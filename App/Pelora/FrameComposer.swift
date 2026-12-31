@@ -170,12 +170,21 @@ enum FrameComposer {
             context.saveGState()
             context.addPath(CGPath(roundedRect: screenContent, cornerWidth: radius, cornerHeight: radius, transform: nil))
             context.clip()
-            let useGlass = finish.focusGlass && track.hasPointerTrack && track.sample(at: moment.sourceTime).outsideCapture != true
+            let hold = finish.freezeCursorAtEnd && moment.clipIndex == document.timeline.clips.count - 1
+                ? CursorSmoother.freezeTime(for: moment.clip) : nil
+            let pointerTime = min(moment.sourceTime, hold ?? .infinity)
+            // The magnifier samples the original frame. Keep it out of masked
+            // moments so it cannot duplicate private text outside its cover.
+            let useGlass = finish.focusGlass && track.hasPointerTrack &&
+                track.sample(at: pointerTime).outsideCapture != true &&
+                !document.masks.contains(where: {
+                    $0.takeID == take.id && $0.highlight != true && $0.contains(sourceTime: moment.sourceTime)
+                })
             if let playbackImage {
                 context.draw(playbackImage, in: screenContent)
             } else if useGlass, let picture {
                 context.draw(picture, in: screenContent)
-                let pointer = CropMath.remap(track.sample(at: moment.sourceTime).position, crop: .unit)
+                let pointer = CropMath.remap(track.sample(at: pointerTime).position, crop: .unit)
                 drawFocusGlass(
                     picture: picture,
                     pointer: pointer,
@@ -192,12 +201,13 @@ enum FrameComposer {
             if track.hasPointerTrack, !moment.clip.hideCursor, !document.cursorStyle.hidden {
                 var style = document.cursorStyle
                 if !smooth { style.smoothing = 0 }
+                let rendered = CursorSmoother.render(
+                    track: track, style: style, at: moment.sourceTime, freezeAfter: hold
+                )
                 if finish.cursorSpotlight {
                     context.restoreGState()
                     drawCursorSpotlight(
-                        track: track,
-                        sourceTime: moment.sourceTime,
-                        style: style,
+                        rendered: rendered,
                         finish: finish,
                         visible: useGlass ? .unit : visible,
                         content: screenContent,
@@ -209,8 +219,9 @@ enum FrameComposer {
                     context.clip()
                 }
                 drawCursor(
+                    rendered: rendered,
                     track: track,
-                    sourceTime: moment.sourceTime,
+                    sourceTime: pointerTime,
                     outputTime: outputTime,
                     duration: document.timeline.outputDuration,
                     style: style,
@@ -328,9 +339,6 @@ enum FrameComposer {
         if document.style.showCaptions, let cue = CaptionEditor.cue(at: moment.sourceTime, takeID: take.id, cues: document.captions) {
             drawCaption(cue.text, canvas: canvas, finish: finish, context: context)
         }
-        if finish.socialGuide {
-            drawSocialGuide(canvas: canvas, context: context)
-        }
 
         return context.makeImage()
     }
@@ -407,15 +415,24 @@ enum FrameComposer {
     }
 
     private static func blurRegion(_ rect: CGRect, canvas: CGSize, context: CGContext) {
-        guard let snapshot = context.makeImage() else { return }
         let top = canvas.height - rect.maxY
         let crop = CGRect(x: rect.minX, y: top, width: rect.width, height: rect.height).integral
-        guard crop.width > 2, crop.height > 2, let piece = snapshot.cropping(to: crop),
-              let blurred = MetalScale.blurred(piece, radius: 12) else { return }
+        guard crop.width > 2, crop.height > 2, let snapshot = context.makeImage(),
+              let piece = snapshot.cropping(to: crop),
+              let blurred = MetalScale.blurred(piece, radius: 12) else {
+            // A missed GPU render must never uncover a region marked for privacy.
+            context.saveGState()
+            context.setAlpha(1)
+            context.setFillColor(NSColor.black.cgColor)
+            context.fill(rect)
+            context.restoreGState()
+            return
+        }
         context.draw(blurred, in: rect)
     }
 
     private static func drawCursor(
+        rendered: RenderedCursor,
         track: CursorTrack,
         sourceTime: Double,
         outputTime: Double,
@@ -426,7 +443,7 @@ enum FrameComposer {
         content: CGRect,
         context: CGContext
     ) {
-        var rendered = CursorSmoother.render(track: track, style: style, at: sourceTime)
+        var rendered = rendered
         if finish.fadeCursorWhileTyping,
            track.keys.contains(where: { $0.isTyping && sourceTime - $0.time >= 0 && sourceTime - $0.time < 0.7 }) {
             rendered.opacity *= 0.15
@@ -446,7 +463,8 @@ enum FrameComposer {
         guard rendered.opacity > 0.02 else { return }
         let point = map(rendered.position, visible: visible, into: content)
         let press = finish.cursorPress && rendered.clickPulse > 0 ? 1 - 0.16 * rendered.clickPulse : 1
-        // Scale with the canvas so a preview and a 4K export have the same proportions.
+        // Preserve a legible base on small exports and tightly cropped takes.
+        // Apply the user's full size range after the minimum, including 50%.
         let size = max(10, 18 * max(content.width, content.height) / 1450) * style.size * press
         let tilt = finish.cursorTilt && style.smoothing > 0 ? min(max(rendered.velocity.x * 0.08, -0.12), 0.12) : 0
         let kind = finish.autoCursorKind ? track.sample(at: sourceTime).kind : nil
@@ -474,16 +492,13 @@ enum FrameComposer {
     }
 
     private static func drawCursorSpotlight(
-        track: CursorTrack,
-        sourceTime: Double,
-        style: CursorStyle,
+        rendered: RenderedCursor,
         finish: FilmFinish,
         visible: Rect2,
         content: CGRect,
         canvas: CGRect,
         context: CGContext
     ) {
-        let rendered = CursorSmoother.render(track: track, style: style, at: sourceTime)
         guard rendered.opacity > 0.02 else { return }
         let point = map(rendered.position, visible: visible, into: content)
         let radius = min(content.width, content.height) * CGFloat(min(max(finish.spotlightRadius, 0.06), 0.4))
@@ -495,7 +510,7 @@ enum FrameComposer {
         context.restoreGState()
     }
 
-    private static func drawClickMark(finish: FilmFinish, at point: CGPoint, size: CGFloat, pulse: Double, context: CGContext) {
+    static func drawClickMark(finish: FilmFinish, at point: CGPoint, size: CGFloat, pulse: Double, context: CGContext) {
         let tint = NSColor(calibratedRed: finish.clickTint.r, green: finish.clickTint.g, blue: finish.clickTint.b, alpha: 1)
         if finish.clickMark == .spotlight {
             let radius = size * CGFloat(max(finish.clickScale, 0.4)) * (1.1 + (1 - pulse) * 0.8)
@@ -520,7 +535,7 @@ enum FrameComposer {
         }
     }
 
-    private static func drawGlyph(
+    static func drawGlyph(
         finish: FilmFinish,
         kind: CursorKind?,
         at point: CGPoint,
@@ -547,22 +562,34 @@ enum FrameComposer {
         context.interpolationQuality = .high
         if let kind, kind != .arrow {
             drawPath(CursorArt.path(for: kind), hotspot: CursorArt.hotspot(for: kind), at: point, size: size, fill: fill, outline: outline, paint: .filled, opacity: opacity, context: context)
+        } else if glyph == .touch {
+            context.setAlpha(opacity)
+            let disc = CGRect(x: point.x - size * 0.46, y: point.y - size * 0.46,
+                              width: size * 0.92, height: size * 0.92)
+            context.setFillColor(fill.withAlphaComponent(0.34).cgColor)
+            context.fillEllipse(in: disc)
+            context.setLineWidth(max(0.8, size * 0.045))
+            context.setStrokeColor(outline.cgColor)
+            context.strokeEllipse(in: disc)
+            context.setFillColor(fill.cgColor)
+            context.fillEllipse(in: disc.insetBy(dx: size * 0.27, dy: size * 0.27))
         } else if glyph == .dot {
             context.setAlpha(opacity)
             let radius = size * 0.22
             context.setFillColor(fill.cgColor)
             context.fillEllipse(in: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2))
             context.setStrokeColor(outline.cgColor)
-            context.setLineWidth(1.4)
+            context.setLineWidth(max(0.8, size * 0.05))
             context.strokeEllipse(in: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2))
         } else if glyph == .ring {
             context.setAlpha(opacity)
             let radius = size * 0.42
             context.setStrokeColor(outline.cgColor)
-            context.setLineWidth(max(2.4, size * 0.08))
+            context.setLineWidth(max(1, size * 0.08))
             context.strokeEllipse(in: CGRect(x: point.x - radius, y: point.y - radius, width: radius * 2, height: radius * 2))
             context.setFillColor(fill.cgColor)
-            context.fillEllipse(in: CGRect(x: point.x - 2.5, y: point.y - 2.5, width: 5, height: 5))
+            let dot = size * 0.10
+            context.fillEllipse(in: CGRect(x: point.x - dot, y: point.y - dot, width: 2 * dot, height: 2 * dot))
         } else {
             let paint: CursorFill = (glyph == .outlineArrow) ? .outlined : (glyph == .filledArrow ? .filled : finish.cursorPaint)
             drawPath(CursorArt.path(for: glyph), hotspot: CursorArt.hotspot(for: glyph), at: point, size: size, fill: fill, outline: outline, paint: paint, opacity: opacity, context: context)
@@ -604,7 +631,7 @@ enum FrameComposer {
         }
         context.setFillColor(fill.cgColor)
         context.setStrokeColor(outline.cgColor)
-        context.setLineWidth(paint == .outlined ? max(1.8, size * 0.07) : max(1.1, size * 0.045))
+        context.setLineWidth(paint == .outlined ? max(1.0, size * 0.07) : max(0.75, size * 0.045))
         context.setLineJoin(.round)
         context.setLineCap(.round)
         context.addPath(path)
@@ -816,16 +843,6 @@ enum FrameComposer {
                 NSGraphicsContext.restoreGraphicsState()
             }
         }
-    }
-
-    private static func drawSocialGuide(canvas: CGSize, context: CGContext) {
-        context.saveGState()
-        context.setFillColor(NSColor.black.withAlphaComponent(0.28).cgColor)
-        let top = canvas.height * 0.12
-        let bottom = canvas.height * 0.18
-        context.fill(CGRect(x: 0, y: canvas.height - top, width: canvas.width, height: top))
-        context.fill(CGRect(x: 0, y: 0, width: canvas.width, height: bottom))
-        context.restoreGState()
     }
 
     private static func prepared(_ image: CGImage, finish: FilmFinish) -> CGImage {

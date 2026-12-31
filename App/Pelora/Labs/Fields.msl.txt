@@ -27,7 +27,21 @@ float flowMask(float2 p, float t, int mode) {
     float ox = t * .67 + sin(t * .89) * .57;
     float oy = t * .33 - cos(t * 1.23) * .48;
     float2 q;
-    if (mode == 2) {
+    if (mode == 5) {
+        // Cobalt: a travelling diamond screen, with the crossing sets out of phase.
+        float a = sin((p.x + p.y) * 7.0 + t + 0.7 * sin(3.0 * p.y + t));
+        float b = cos((p.x - p.y) * 6.0 - t * 0.8);
+        return 0.5 + 0.22 * (a + b);
+    } else if (mode == 4) {
+        // Saffron: tightly spaced, slightly irregular sun rings.
+        float2 d = p - float2(0.23 + 0.18 * sin(t * 0.6), 0.54 + 0.27 * cos(t * 0.4));
+        float phase = length(d) * 15.0 - t * 2.0 + 2 * field(d * 3 + t * 0.1);
+        return 0.49 + 0.30 * sin(phase) + 0.16 * cos(phase * 0.54 + t);
+    } else if (mode == 3) {
+        // Lagoon: waves under the surface.
+        float y = p.y + 0.11 * sin(4.0 * p.x - t) + 0.08 * cos(6.0 * p.x + t * 0.52);
+        return 0.5 + 0.28 * cos(y * 11.0 + t) + 0.17 * sin(4.3 * y + p.x * 6.0 - t);
+    } else if (mode == 2) {
         float2 u = float2(.39 + .18 * sin(t * .72), .56 + .22 * cos(t * .56));
         float2 v = float2(.95 + .17 * cos(t * .81), .36 + .14 * sin(t * .62));
         float2 a = p - u, b = p - v;
@@ -51,7 +65,10 @@ float flowMask(float2 p, float t, int mode) {
 constant uint palette[] = {
     0x181327, 0x43325f, 0x92539b, 0xe275a1, 0xffaf80, 0xfff2c6,
     0x0d1726, 0x20375e, 0x375cac, 0x4199b7, 0x9ad2d0, 0xeceacc,
-    0x211137, 0x6541ab, 0xd75b68, 0xf9a250, 0xf3e68c, 0xfcf3d5
+    0x211137, 0x6541ab, 0xd75b68, 0xf9a250, 0xf3e68c, 0xfcf3d5,
+    0x042736, 0x074e60, 0x088f87, 0x46cdb0, 0xc4e691, 0xfff5be,
+    0x4a111d, 0x983235, 0xe95221, 0xff9822, 0xffcc46, 0xfff4b7,
+    0x060b25, 0x101857, 0x1831c6, 0x536ef6, 0xadd7ff, 0xe7faff
 };
 constant int bayer[] = {0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5};
 
@@ -103,7 +120,7 @@ float3 symbolColour(float2 p, float grain) {
 
 float3 asciiField(float2 pixel, float2 size, float time, int mode, texture2d<float> atlas) {
     float h = max(8.0, min(size.x, size.y) / 41.0);
-    float2 spacing = float2(mode == 5 ? .95 : .73, 1.0) * h;
+    float2 spacing = float2(mode == 8 ? .95 : .73, 1.0) * h;
     float2 grid = pixel / spacing;
     int2 cell = int2(grid);
     float2 uv = (floor(grid) + .5) * spacing / size;
@@ -111,7 +128,7 @@ float3 asciiField(float2 pixel, float2 size, float time, int mode, texture2d<flo
     float3 bg, ink;
     int glyph;
     float alpha;
-    if (mode == 5) {
+    if (mode == 8) {
         // Spread the bands to the edges so they are visible behind the inset video.
         float2 p = uv * float2(1280, 720);
         float a = .5 + .415 * sin(p.x * .0045 + time * .55);
@@ -121,18 +138,145 @@ float3 asciiField(float2 pixel, float2 size, float time, int mode, texture2d<flo
         bg = rgb(0x121212);
         ink = symbolColour(p, grain);
         glyph = 10 + int(lattice(cell, 72) * (atlas.get_width() / 32 - 10));
+    } else if (mode >= 9) {
+        float level;
+        if (mode == 9) {
+            // Independently falling columns, brighter at the leading character.
+            float seed = lattice(int2(cell.x, 12), 73);
+            float lane = fract(2.0 * uv.y + seed * 7.0 - time * (.12 + seed * .35));
+            level = (0.16 + 0.84 * lane * lane) * (0.55 + 0.45 * grain);
+            bg = rgb(0x110d26);
+            ink = mix(rgb(0x8f6df8), rgb(0xd1fffa), smoothstep(.24, .81, level));
+        } else if (mode == 10) {
+            float2 p = (uv - .5) * size / min(size.x, size.y);
+            float r = length(p - .2 * float2(cos(time * .48), sin(time * .38)));
+            level = .11 + .8 * wave(r * 16.0 - time * 1.8) + grain * .07;
+            bg = rgb(0xf9edda);
+            ink = mix(rgb(0xe46056), rgb(0x7a1e42), level);
+        } else {
+            // Columns of lit characters rising from both edges.
+            float x = uv.x * 17.0;
+            float height = .12 + .31 * wave(x - time) * wave(x * 1.34 + time * .8);
+            float d = min(uv.y, 1.0 - uv.y);
+            level = .12 + .84 * (1.0 - smoothstep(height * .62, height, d)) * (.6 + .4 * grain);
+            bg = rgb(0x20161c);
+            ink = mix(rgb(0xe85429), rgb(0xffed89), level);
+        }
+        alpha = .27 + .73 * level;
+        glyph = mode == 9 ? min(9, int(grain * 10)) : min(9, int(level * 10));
     } else {
         float2 p = (uv - .5) * 2;
-        float value = mode == 3 ? diffusion(p, time) : ribbons(p * 1.4, time);
+        float value = mode == 6 ? diffusion(p, time) : ribbons(p * 1.4, time);
         float level = saturate(value * 1.6 + grain * .23);
         glyph = min(9, int(level * 10));
         alpha = .23 + .77 * smoothstep(.06, .8, level);
-        bg = mode == 3 ? rgb(0xf3efe5) : rgb(0x06292f);
-        ink = mode == 3 ? rgb(0x1d2332) : mix(rgb(0x35b2b4), rgb(0xc4ffd8), level);
+        bg = mode == 6 ? rgb(0xf3efe5) : rgb(0x06292f);
+        ink = mode == 6 ? rgb(0x1d2332) : mix(rgb(0x35b2b4), rgb(0xc4ffd8), level);
     }
     constexpr sampler linearSampler(coord::pixel, filter::linear, address::clamp_to_edge);
     float2 address = float2(glyph * 32, 0) + fract(grid) * float2(32, 44);
     return mix(bg, ink, atlas.sample(linearSampler, address).r * alpha);
+}
+
+// Aura, Lines and Orbit are procedural Pelora backgrounds. Their motion is
+// evaluated directly at film time so a seek never depends on a previous frame.
+float3 aura(float2 uv, float time, int mode) {
+    float t = time * .32;
+    if (mode == 12) {
+        float2 q = uv + .17 * float2(sin(4 * uv.y + t), cos(4 * uv.x - t));
+        float glow = wave(q.x * 4.1 + q.y * 2.8 + t * .8);
+        float3 sky = mix(rgb(0x736ab9), rgb(0xff9090), smoothstep(.07, 1.0, q.y + .23 * sin(t)));
+        float3 light = mix(rgb(0xff9a6f), rgb(0xffefb5), smoothstep(.06, .79, q.x));
+        return mix(sky, light, smoothstep(.1, 1.0, glow) * .85);
+    } else if (mode == 13) {
+        float x = uv.x * 5.1 + t + .47 * sin(uv.y * 3.5 - t);
+        float y = uv.y - .38 - .31 * sin(x) - .16 * sin(x * 1.4 - t * 1.8);
+        float fold = .55 + .45 * wave(x * 8.3 - t + sin(x * 4.));
+        float3 base = mix(rgb(0x080e27), rgb(0x275586), wave(x - t * 1.8 + uv.y * 6.));
+        return base + exp(-6 * y * y) * mix(rgb(0x03363b), rgb(0x024949), fold)
+                    + exp(-39 * y * y) * mix(rgb(0x238981), rgb(0x22c192), fold) * .65
+                    + exp(-14 * (y + .3) * (y + .3)) * rgb(0x702197) * .75;
+    }
+    float r = uv.x * 5.2 + uv.y * 3.4 + t + sin(uv.x * 5 - t) + .7 * cos(uv.y * 4 + t);
+    float3 satin = mix(rgb(0x562843), rgb(0xd28388), wave(r + .53 * sin(2.3 * r + t)));
+    return mix(satin, rgb(0xffdfbd), pow(wave(r * 2.1 + t), 3.) * .63);
+}
+
+float3 lines(float2 p, float time, int mode, float shortEdge) {
+    float t = time * .44;
+    if (mode == 15) {
+        float2 q = p * 4.1 + float2(.52 * sin(p.y * 5 + t), .36 * cos(p.x * 6 - t));
+        float f = length(q + .4 * float2(sin(t), cos(t * .8))) + .23 * sin(q.x * 2.0 + q.y + t);
+        float distance = abs(fract(f * 3.3 - t * .72) - .5);
+        float width = clamp(7. / shortEdge, .012, .1);
+        float stroke = 1. - smoothstep(.015, .026 + width, distance);
+        float3 paper = mix(rgb(0x0c3534), rgb(0x246e68), wave(f * 1.84 + t));
+        return mix(paper, rgb(0x9ce0c3), stroke * .62);
+    } else if (mode == 16) {
+        // Two moving banks of translucent, beveled glass.
+        float2 q = rotatePoint(p, -.58 + .09 * sin(t));
+        float u = fract(q.x * 5.5 + .26 * sin(q.y * 4.2 - t) - .16 * t);
+        float v = fract(q.y * 2.1 + q.x * 1.2 + .28 * sin(q.x * 3.0 + t));
+        float3 hue = mix(rgb(0x363393), rgb(0x72def0), wave(3.6 * q.x + q.y * 4 - t + .65 * u));
+        hue = mix(hue, rgb(0xff99bb), wave(q.y * 6.0 - q.x * 1.9 + t + .82 * v) * .85);
+        return hue * (.74 + .22 * u + .16 * v) + .29 * pow(u, 14.) + .17 * pow(v, 8.);
+    }
+    float y = p.y + .13 * sin(p.x * 4.6 + t) + .084 * sin(p.x * 7.2 - t * 1.3);
+    float stripe = y * 7.2 - t * .27;
+    float phase = fract(stripe);
+    float3 sea = mix(rgb(0x092a61), rgb(0x43cbc0), wave(floor(stripe) * .78 + p.x * 2.9 + t));
+    return mix(sea * (.71 + .36 * phase), rgb(0xc3ffeb), smoothstep(.89, 1., phase) * .62);
+}
+
+// Each cell carries one emitter. Its radius and offset keep all light inside
+// the cell, so a scrolling layer needs no particle simulation or neighbor reads.
+float sparks(float2 q, float t, bool soft) {
+    int2 cell = int2(floor(q));
+    float a = lattice(cell, 51), b = lattice(cell, 78);
+    float2 pos = (float2(a, b) - .5) * (soft ? .28 : .68);
+    float2 d = fract(q) - .5 - pos;
+    float r = length(d);
+    float pulse = wave(t * (.56 + a) + b * 19);
+    if (soft) {
+        float radius = .13 + a * .17;
+        float core = 1. - smoothstep(radius * .35, radius + .054, r);
+        float edge = 1. - smoothstep(0., .04, abs(r - radius));
+        return (core * .62 + edge * .14) * (.36 + .64 * pulse);
+    }
+    float light = 1. - smoothstep(.013, .024 + a * .034, r);
+    return (.42 + .58 * pulse) * (light + .26 * exp(-125. * r * r));
+}
+
+float3 orbit(float2 p, float2 uv, float2 aspect, float time, int mode) {
+    float t = time * .35;
+    if (mode == 18) {
+        float cloud = field(2.6 * p + float2(t * .12, 1.), 18);
+        float3 sky = mix(rgb(0x090b20), rgb(0x372c72), cloud);
+        sky += rgb(0x124778) * exp(-12 * powr(abs(p.y - .34 * sin(3 * p.x + t)), 2.));
+        float a = sparks(p * 11. + float2(t * .4, sin(t) * .3), time, false);
+        float b = sparks(p * 23. - float2(t * .22, t * .16), time, false);
+        return sky + a * rgb(0xffe9cb) + b * rgb(0x8abdf9) * .64;
+    } else if (mode == 19) {
+        float3 glow = mix(rgb(0x522448), rgb(0xea8264), wave(3 * p.x + 2 * p.y + t));
+        float2 path = float2(sin(t), t);
+        glow += sparks(p * 2.5 + path * .38, time, true) * rgb(0xffb778) * .56;
+        glow += sparks(p * 4.2 - path * .56, time, true) * rgb(0xffeac1) * .61;
+        return glow + sparks(p * 7. + path * .7, time, true) * rgb(0xffaaa1) * .43;
+    }
+    float2 centre = float2(.05 + .055 * cos(t), .18 + .13 * sin(t * .8));
+    float2 q = (uv - centre) * aspect;
+    float rim = length(q) - .26;
+    float3 sky = mix(rgb(0x1a193b), rgb(0x823339), wave(4. * p.y + t));
+    sky += rgb(0xf75a20) * exp(-5.6 * abs(rim));
+    sky += .19 * sparks(p * 17. + t * .14, time, false);
+    float3 moon = rgb(0x120f2d) + rgb(0x4e1730) * smoothstep(-.18, 0., rim);
+    float3 base = mix(moon, sky, smoothstep(-.003, .003, rim)) + rgb(0xffb853) * exp(-75 * abs(rim));
+    float2 plane = rotatePoint(q, -.45 + .18 * sin(t));
+    float ring = length(plane * float2(.8, 2.8));
+    float arc = exp(-150. * abs(ring - .42));
+    float satellite = length(plane - float2(.525 * cos(t), .15 * sin(t)));
+    float light = .42 * arc + exp(-110. * satellite) * 2.3;
+    return base + rgb(0xffd493) * light * smoothstep(-.015, .015, max(rim, plane.y));
 }
 
 kernel void drawField(texture2d<float, access::write> result [[texture(0)]],
@@ -141,7 +285,18 @@ kernel void drawField(texture2d<float, access::write> result [[texture(0)]],
                       uint2 gid [[thread_position_in_grid]]) {
     float2 pixel = float2(gid) + .5;
     int mode = int(params.w);
-    float3 colour = mode < 3 ? dither(pixel, params.xy, params.z, mode)
-                            : asciiField(pixel, params.xy, params.z, mode, atlas);
+    float3 colour;
+    if (mode < 6) colour = dither(pixel, params.xy, params.z, mode);
+    else if (mode < 12) colour = asciiField(pixel, params.xy, params.z, mode, atlas);
+    else {
+        float2 uv = pixel / params.xy;
+        float shortEdge = min(params.x, params.y);
+        float2 p = (pixel - .5 * params.xy) / shortEdge;
+        if (mode < 15) colour = aura(uv, params.z, mode);
+        else if (mode < 18) colour = lines(p, params.z, mode, shortEdge);
+        else colour = orbit(p, uv, params.xy / shortEdge, params.z, mode);
+        // Stationary half-step grain prevents banding without temporal shimmer.
+        colour += (lattice(int2(gid), 48) - .5) / 255.0;
+    }
     result.write(float4(colour, 1), gid);
 }

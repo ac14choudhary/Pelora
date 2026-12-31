@@ -68,7 +68,17 @@ public enum CursorArt {
             return roundedArrow
         case .pointer:
             return pointingHand
-        case .ring, .dot:
+        case .dart:
+            return dart
+        case .pen:
+            return pen
+        case .textBeam:
+            return path(for: CursorKind.ibeam)
+        case .crosshair:
+            return path(for: CursorKind.crosshair)
+        case .precision:
+            return precision
+        case .ring, .dot, .touch:
             return []
         }
     }
@@ -110,11 +120,13 @@ public enum CursorArt {
 
     public static func hotspot(for glyph: CursorGlyph) -> Vec2 {
         switch glyph {
-        case .arrow, .roundedArrow, .outlineArrow, .filledArrow:
+        case .arrow, .roundedArrow, .outlineArrow, .filledArrow, .dart:
             return Vec2(x: 0, y: 0)
+        case .pen:
+            return Vec2(x: 0, y: 1)
         case .pointer:
             return Vec2(x: 0.42, y: 0.02)
-        case .ring, .dot:
+        case .ring, .dot, .touch, .crosshair, .precision, .textBeam:
             return Vec2(x: 0.5, y: 0.5)
         }
     }
@@ -136,6 +148,32 @@ public enum CursorArt {
             return false
         }
     }
+
+    private static let dart = polygon([
+        Vec2(x: 0, y: 0), Vec2(x: 0.36, y: 1),
+        Vec2(x: 0.52, y: 0.52), Vec2(x: 1, y: 0.36)
+    ])
+
+    private static let pen: [CursorPathOp] = [
+        .move(Vec2(x: 0, y: 1)), .line(Vec2(x: 0.10, y: 0.64)),
+        .line(Vec2(x: 0.70, y: 0.04)), .quad(Vec2(x: 0.76, y: 0), Vec2(x: 0.82, y: 0.06)),
+        .line(Vec2(x: 0.94, y: 0.18)), .quad(Vec2(x: 1, y: 0.24), Vec2(x: 0.96, y: 0.30)),
+        .line(Vec2(x: 0.36, y: 0.90)), .close,
+        .move(Vec2(x: 0.10, y: 0.64)), .line(Vec2(x: 0.36, y: 0.90)),
+        .move(Vec2(x: 0.58, y: 0.16)), .line(Vec2(x: 0.84, y: 0.42))
+    ]
+
+    // Leave gaps between the four sights and the central target so small
+    // controls stay legible even with the largest pointer size.
+    private static let precision: [CursorPathOp] = {
+        func bar(_ x: Double, _ y: Double, _ w: Double, _ h: Double) -> [CursorPathOp] {
+            polygon([Vec2(x: x, y: y), Vec2(x: x + w, y: y),
+                     Vec2(x: x + w, y: y + h), Vec2(x: x, y: y + h)])
+        }
+        return bar(0.44, 0, 0.12, 0.29) + bar(0.44, 0.71, 0.12, 0.29)
+            + bar(0, 0.44, 0.29, 0.12) + bar(0.71, 0.44, 0.29, 0.12)
+            + bar(0.42, 0.42, 0.16, 0.16)
+    }()
 
     private static let classicArrow: [CursorPathOp] = polygon([
         Vec2(x: 0.00, y: 0.00),

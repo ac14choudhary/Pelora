@@ -122,8 +122,27 @@ public struct WebcamLayout: Equatable, Sendable, Codable {
     }
 }
 
+/// Editorial composition aids. These are conservative estimates. The viewer’s
+/// app, device and caption length all affect which controls cover the picture.
+public enum FramingGuide: String, Codable, CaseIterable, Sendable {
+    case standard = "General"
+    case reels = "Instagram Reels"
+    case shorts = "YouTube Shorts"
+    case tiktok = "TikTok"
+
+    public var safeArea: Rect2 {
+        switch self {
+        case .standard: Rect2(x: 0.05, y: 0.12, width: 0.90, height: 0.70)
+        case .reels: Rect2(x: 0.06, y: 0.14, width: 0.80, height: 0.56)
+        case .shorts: Rect2(x: 0.06, y: 0.10, width: 0.76, height: 0.68)
+        case .tiktok: Rect2(x: 0.06, y: 0.12, width: 0.74, height: 0.62)
+        }
+    }
+}
+
 public struct StageStyle: Equatable, Sendable, Codable {
     public var aspect: AspectPreset
+    public var framingGuide: FramingGuide?
     public var background: BackgroundStyle
     public var padding: Double
     public var cornerRadius: Double

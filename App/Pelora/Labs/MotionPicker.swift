@@ -3,7 +3,23 @@ import SwiftUI
 
 struct MotionPicker: View {
     @Bindable var model: AppModel
+    @AppStorage("pelora.motionFavorites") private var favoriteNames = ""
     private var selection: MotionBackground { model.document.style.background.motion ?? MotionBackground() }
+
+    private var favorites: [MotionPreset] {
+        favoriteNames.split(separator: ",").compactMap { MotionPreset(rawValue: String($0)) }
+    }
+
+    private func toggleFavorite() {
+        var saved = favorites
+        let current = selection.preset
+        if let index = saved.firstIndex(of: current) {
+            saved.remove(at: index)
+        } else {
+            saved.append(current)
+        }
+        favoriteNames = saved.map(\.rawValue).joined(separator: ",")
+    }
 
     private func choose(_ preset: MotionPreset) {
         guard selection.preset != preset else { return }
@@ -11,21 +27,64 @@ struct MotionPicker: View {
         model.document.style.background.motion = MotionBackground(preset: preset, speed: selection.speed)
     }
 
-    var body: some View {
-        KitTabs(title: "", selection: Binding(
-            get: { selection.preset.family },
-            set: { family in
-                if family != selection.preset.family, let preset = family.presets.first { choose(preset) }
+    private var collectionMenu: some View {
+        let active = selection.preset
+        return Menu {
+            Section("Collections") {
+                ForEach(MotionFamily.allCases, id: \.self) { family in
+                    Button {
+                        if active.family != family, let first = family.presets.first { choose(first) }
+                    } label: {
+                        if active.family == family { Label(family.rawValue, systemImage: "checkmark") }
+                        else { Text(family.rawValue) }
+                    }
+                }
             }
-        ), options: MotionFamily.allCases.map { ($0, $0.rawValue) })
-        .accessibilityLabel("Animation")
+            Section("Favorites") {
+                if favorites.isEmpty {
+                    Text("Star a background to save it here")
+                }
+                ForEach(favorites, id: \.self) { preset in
+                    Button(preset.rawValue.capitalized) { choose(preset) }
+                }
+            }
+        } label: {
+            Label(active.family.rawValue, systemImage: "square.grid.2x2")
+                .font(.system(size: 12, weight: .medium))
+                .lineLimit(1)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.visible)
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, minHeight: 32)
+        .background(PeloraTheme.paper, in: RoundedRectangle(cornerRadius: 7))
+        .accessibilityLabel("Motion collections and favorites")
+        .accessibilityValue(active.family.rawValue)
+        .help("Choose a collection or a favorite background")
+    }
+
+    var body: some View {
+        let starred = favorites.contains(selection.preset)
+        let favoriteAction = starred ? "Remove from favorites" : "Add to favorites"
         HStack(spacing: 6) {
+            collectionMenu
+                .labelStyle(.titleAndIcon)
+            Button(favoriteAction, systemImage: starred ? "star.fill" : "star", action: toggleFavorite)
+                .foregroundStyle(starred ? PeloraTheme.clayInk : PeloraTheme.mute)
+                .kitTooltip(favoriteAction)
+            Button("Shuffle backgrounds", systemImage: "shuffle") {
+                let alternatives = MotionPreset.allCases.filter { $0 != selection.preset }
+                if let next = alternatives.randomElement() { choose(next) }
+            }
+            .kitTooltip("Try a different background from any collection")
+        }
+        .labelStyle(.iconOnly)
+        .buttonStyle(PeloraButtonStyle(kind: .quiet, size: .icon))
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6), count: 3), spacing: 8) {
             ForEach(selection.preset.family.presets, id: \.self) { preset in
                 let selected = preset == selection.preset
                 let title = preset.rawValue.capitalized
-                Button {
-                    choose(preset)
-                } label: {
+                Button { choose(preset) } label: {
                     VStack(spacing: 4) {
                         MotionSwatch(preset: preset, playing: model.isPlaying)
                             .overlay(alignment: .bottomTrailing) {
@@ -38,6 +97,7 @@ struct MotionPicker: View {
                             .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(
                                 selected ? PeloraTheme.lagoon : .black.opacity(0.09), lineWidth: selected ? 2 : 1))
                         Text(title).font(.system(size: 11, weight: selected ? .semibold : .medium))
+                            .lineLimit(1)
                             .foregroundStyle(selected ? PeloraTheme.lagoon : PeloraTheme.mute)
                     }
                     .contentShape(Rectangle())
@@ -45,7 +105,7 @@ struct MotionPicker: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(title)
                 .accessibilityAddTraits(selected ? .isSelected : [])
-                .help("Hover to preview \(title) at normal speed")
+                .help("\(title) · Select to apply. Hover while paused to preview.")
             }
         }
         if model.document.style.padding == 0 && model.document.style.inset == 0 {
@@ -75,7 +135,7 @@ private struct MotionSwatch: View {
 
     var body: some View {
         PeloraTheme.paper
-            .frame(maxWidth: .infinity).frame(height: 50)
+            .frame(maxWidth: .infinity).frame(height: 44)
             .overlay {
                 if let image {
                     Image(decorative: image, scale: 2).resizable().scaledToFill()

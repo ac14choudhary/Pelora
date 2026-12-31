@@ -8,6 +8,12 @@ public enum CursorGlyph: String, Codable, Sendable, CaseIterable, Identifiable {
     case pointer
     case outlineArrow
     case filledArrow
+    case dart
+    case pen
+    case textBeam
+    case crosshair
+    case precision
+    case touch
 
     public var id: String { rawValue }
 
@@ -20,6 +26,12 @@ public enum CursorGlyph: String, Codable, Sendable, CaseIterable, Identifiable {
         case .pointer: return "Hand"
         case .outlineArrow: return "Outlined arrow"
         case .filledArrow: return "Filled arrow"
+        case .dart: return "Dart"
+        case .pen: return "Pen"
+        case .textBeam: return "Text beam"
+        case .crosshair: return "Crosshair"
+        case .precision: return "Precision"
+        case .touch: return "Touch"
         }
     }
 }
@@ -125,6 +137,7 @@ public struct FilmFinish: Equatable, Sendable, Codable {
     public var clickMark: ClickMark
     public var loopCursor: Bool
     public var hideCursorNearEnd: Bool
+    public var freezeCursorAtEnd: Bool
     public var crop: Rect2
     public var captionScale: Double
     public var captionAtTop: Bool
@@ -132,6 +145,8 @@ public struct FilmFinish: Equatable, Sendable, Codable {
     public var deviceFrame: Bool
     public var cameraStage: CameraStage
     public var musicFile: String?
+    public var microphoneVolume: Double
+    public var videoVolume: Double
     public var musicVolume: Double
     public var cleanVoice: Bool
     public var clickSounds: Bool
@@ -183,6 +198,7 @@ public struct FilmFinish: Equatable, Sendable, Codable {
         clickMark: ClickMark = .ring,
         loopCursor: Bool = false,
         hideCursorNearEnd: Bool = false,
+        freezeCursorAtEnd: Bool = false,
         crop: Rect2 = .unit,
         captionScale: Double = 1,
         captionAtTop: Bool = false,
@@ -190,6 +206,8 @@ public struct FilmFinish: Equatable, Sendable, Codable {
         deviceFrame: Bool = false,
         cameraStage: CameraStage = .overlay,
         musicFile: String? = nil,
+        microphoneVolume: Double = 1,
+        videoVolume: Double = 1,
         musicVolume: Double = 0.22,
         cleanVoice: Bool = false,
         clickSounds: Bool = false,
@@ -240,6 +258,7 @@ public struct FilmFinish: Equatable, Sendable, Codable {
         self.clickMark = clickMark
         self.loopCursor = loopCursor
         self.hideCursorNearEnd = hideCursorNearEnd
+        self.freezeCursorAtEnd = freezeCursorAtEnd
         self.crop = crop
         self.captionScale = captionScale
         self.captionAtTop = captionAtTop
@@ -247,6 +266,8 @@ public struct FilmFinish: Equatable, Sendable, Codable {
         self.deviceFrame = deviceFrame
         self.cameraStage = cameraStage
         self.musicFile = musicFile
+        self.microphoneVolume = microphoneVolume
+        self.videoVolume = videoVolume
         self.musicVolume = musicVolume
         self.cleanVoice = cleanVoice
         self.clickSounds = clickSounds
@@ -307,6 +328,7 @@ public struct FilmFinish: Equatable, Sendable, Codable {
         clickMark = try container.decodeIfPresent(ClickMark.self, forKey: .clickMark) ?? fallback.clickMark
         loopCursor = try container.decodeIfPresent(Bool.self, forKey: .loopCursor) ?? fallback.loopCursor
         hideCursorNearEnd = try container.decodeIfPresent(Bool.self, forKey: .hideCursorNearEnd) ?? fallback.hideCursorNearEnd
+        freezeCursorAtEnd = try container.decodeIfPresent(Bool.self, forKey: .freezeCursorAtEnd) ?? false
         crop = try container.decodeIfPresent(Rect2.self, forKey: .crop) ?? fallback.crop
         captionScale = try container.decodeIfPresent(Double.self, forKey: .captionScale) ?? fallback.captionScale
         captionAtTop = try container.decodeIfPresent(Bool.self, forKey: .captionAtTop) ?? fallback.captionAtTop
@@ -314,6 +336,8 @@ public struct FilmFinish: Equatable, Sendable, Codable {
         deviceFrame = try container.decodeIfPresent(Bool.self, forKey: .deviceFrame) ?? fallback.deviceFrame
         cameraStage = try container.decodeIfPresent(CameraStage.self, forKey: .cameraStage) ?? fallback.cameraStage
         musicFile = try container.decodeIfPresent(String.self, forKey: .musicFile)
+        microphoneVolume = try container.decodeIfPresent(Double.self, forKey: .microphoneVolume) ?? fallback.microphoneVolume
+        videoVolume = try container.decodeIfPresent(Double.self, forKey: .videoVolume) ?? fallback.videoVolume
         musicVolume = try container.decodeIfPresent(Double.self, forKey: .musicVolume) ?? fallback.musicVolume
         cleanVoice = try container.decodeIfPresent(Bool.self, forKey: .cleanVoice) ?? fallback.cleanVoice
         clickSounds = try container.decodeIfPresent(Bool.self, forKey: .clickSounds) ?? fallback.clickSounds

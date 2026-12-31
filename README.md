@@ -40,6 +40,15 @@ Use the sidebar icons at either end of the toolbar to hide or restore [Clips](do
 - Choose **MP4** or **MOV** and **60 fps** for smooth motion. The editor targets 60 Hz and uses a smaller preview during playback. Export uses the resolution selected in the export sheet.
 - The inspector shows eight tools in a single row. Hover for names, and click a section heading to collapse it. It groups clip edits and annotations under **Clip**, cursor styling under **Pointer**, and webcam placement under **Camera**. **Audio**, **Captions** and **Privacy** each have their own tab. Keyboard shortcut overlays are under **Captions**.
 
+### Editing a walkthrough
+
+- Open [Pointer](docs/spacing/pointer-v14.png) to pick one of twelve shapes. Choose Dart, Pen, Touch, Crosshair, Precision or Text beam to try the new ones. Hover over the preview to see the movement. Selecting a shape overrides **Use recorded shapes**. Turn it on again to follow text and hand cursors. Size ranges from 50% to 400%, with four shortcuts and a reset to 135%. You can freeze the pointer over the final half second or loop its motion. A recording made without Accessibility or an imported video has no editable pointer track.
+- Use the [timeline scale menu](docs/spacing/timeline-v14.png) or pinch to zoom in up to 16× around the playhead. **Seek** still spans the full film. The repeat icon loops playback. Click **Sound** to open Audio.
+- Right-click a clip or open **Clip → Clip settings** to copy speed, volume and pointer visibility, paste those values or apply speed to the whole film. Select a zoom and use **Reuse zoom** to copy it or apply its magnification to all zooms. Move to an empty stretch and choose **Timeline → Paste Zoom at Playhead**.
+- Under [Privacy → Custom phrases](docs/spacing/phrases-v14.png), put one name or term per line. Choose **Scan clip** for the selected clip or **Scan frame** for the playhead. The case-insensitive search runs locally. Saved films keep the covers. The search list clears when the film closes. Clearing the list leaves existing covers in place. **Review the full video before sharing** because recognition can miss short appearances between samples, small type or low-contrast text.
+- **Captions → Language** offers on-device speech recognition languages. Your Mac must have the corresponding speech model available. Under **Canvas → Frame**, enable **Safe-area guides** to check an approximate Reels, Shorts or TikTok layout. The guides stay out of exports and copied frames.
+- Drop a `.pelora` project on the dashboard or a `.peloralook` file into the editor. Right-click the preview to copy the frame or start Quick Export. Use **Export** to change the settings, including GIF repeats.
+
 ### Record yourself with the screen
 
 1. In **Record Screen**, turn on **Camera** and allow access if macOS asks. **Show live preview** starts on. Turn on **Microphone · Your voice** to narrate. Allow microphone access when prompted. **Mac audio** records sound from apps and the system. Choose your microphone, camera and camera resolution under **Recording options**. If Camera is on with Microphone off, Pelora asks whether you want to include your voice. Choosing **Turn on microphone** returns to setup so you can check the input and start the take.
@@ -51,6 +60,8 @@ Pelora keeps the camera on its own track. It only shows the live preview where i
 ### Check narration in the editor
 
 Press **Play** to hear your microphone and Mac audio together. The editor uses the same audio mix as video export. To check a take, select its clip and open **Audio**. **Microphone track recorded** confirms a separate track. Check **Clip volume** if it sounds quiet. Enable **Clean the voice** to filter the microphone track, then press **Play** again.
+
+[Audio → Film mix](docs/spacing/mix-v14.png) controls all clips. Lower **Mac and video audio** to make speech stand out. **Microphone** controls the separately recorded voice. Set either to 0% to mute that source, then press Play to hear the result. The selected clip’s volume scales both sources. Music and generated click sounds have their own controls.
 
 If there is no separate microphone track, sound recorded inside a video can still play. Voice cleanup cannot recover speech that was never recorded. Enable **Microphone** before the next take.
 
@@ -75,9 +86,14 @@ After recording or importing a clip, choose **Canvas → Background → Motion**
 
 | Family | Presets | Effect |
 | --- | --- | --- |
-| Dither | Drift, Current, Eddy | Shifting fields of colour on a fixed dot grid |
-| ASCII | Diffusion, Ribbons, Symbols | Pools of ink, green bands or waves of lit symbols |
-| Meadow | Daisies, Poppies, Night | Wind bends the stems and moves individual petals |
+| Dither | Drift, Current, Eddy, Lagoon, Saffron, Cobalt | Colour fields on a fixed dot grid |
+| ASCII | Diffusion, Ribbons, Symbols, Cascade, Halo, Signal | Evolving patterns of letters and symbols |
+| Meadow | Daisies, Poppies, Night, Lilac, Honey, Frost | Wind moving painted stems and petals |
+| Aura | Dawn, Aurora, Silk | Soft moving light |
+| Lines | Contours, Prism, Tides | Contour lines, refracted bands and waves |
+| Orbit | Stardust, Bokeh, Eclipse | Particles, soft points of light and an eclipse |
+
+The **star** saves the active background under **Favorites** in the collection menu on this Mac. **Shuffle** selects a different preset from any collection and keeps the current speed. [See the motion controls](docs/spacing/motion-v14.png).
 
 During playback, Pelora renders the animation while it decodes and scales the video. If the animation runs late, the editor can briefly reuse the last background to keep the recording moving. Pausing and exporting render the background at the exact film time.
 
@@ -139,7 +155,10 @@ Accessibility is optional. Without it the pointer is embedded in the movie and e
 - `⌘K` opens the command finder.
 - `⌘/` opens the shortcut list.
 - `⌘E` opens export.
-- `J`, `K`, and `L` step back, stop, and play.
+- `⇧⌘E` uses the current export settings and prompts for a destination.
+- `J` goes back one second, `K` toggles playback and `L` plays.
+- `←` and `→` step one frame at the selected export rate.
+- `⌘=` and `⌘−` zoom the timeline. `⌘0` fits the full film.
 
 The menu bar item opens the dashboard, imports videos, controls recording and offers film and export actions. The menu bar also has File, Edit, View, Take, Export, Window, and Help.
 
@@ -183,6 +202,8 @@ Tools/verify-pipeline.sh /tmp/pelora-harness
 The macOS app target itself has to be built with Xcode. `swift test` covers `PeloraCore` only.
 
 ## Feature status
+
+See the [Screen Studio release comparison](docs/screen-studio-comparison.md) for the feature inventory and recommended next steps.
 
 | Feature | Status |
 | --- | --- |

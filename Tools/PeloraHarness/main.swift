@@ -141,6 +141,7 @@ struct PeloraHarness {
                        "ok": size == CGSize(width: 1920, height: 1080) &&
                              fresh.export.sizeLabel(fresh.export.longEdge, aspect: fresh.style.aspect) == "1920 × 1080"])
         extras.append(contentsOf: try await dashboardChecks(root: root, movie: screenURL, mp4: defaultFile, audioOnly: micURL))
+        extras.append(contentsOf: try await phraseChecks(root: root))
         extras.append(contentsOf: try await backgroundChecks(document: reloaded, project: project, root: root))
         extras.append(contentsOf: await previewChecks(document: reloaded, project: project))
         extras.append(contentsOf: await cameraPreviewChecks())
@@ -233,6 +234,57 @@ struct PeloraHarness {
         return results
     }
 
+    @MainActor
+    static func phraseChecks(root: URL) async throws -> [[String: Any]] {
+        let poster = root.appendingPathComponent("phrases.png")
+        let movie = root.appendingPathComponent("phrases.mov")
+        let library = root.appendingPathComponent("Privacy-\(UUID().uuidString)", isDirectory: true)
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 1280, pixelsHigh: 720,
+            bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB,
+            bytesPerRow: 0, bitsPerPixel: 0) else { throw HarnessError("could not allocate privacy fixture") }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSColor.white.setFill()
+        NSRect(x: 0, y: 0, width: 1280, height: 720).fill()
+        ("Beacon Labs" as NSString).draw(at: CGPoint(x: 130, y: 525),
+            withAttributes: [.font: NSFont.systemFont(ofSize: 70, weight: .bold), .foregroundColor: NSColor.black])
+        ("hello@example.com" as NSString).draw(at: CGPoint(x: 130, y: 345),
+            withAttributes: [.font: NSFont.systemFont(ofSize: 50), .foregroundColor: NSColor.black])
+        NSGraphicsContext.restoreGraphicsState()
+        try rep.representation(using: .png, properties: [:])?.write(to: poster)
+        try runFFmpeg(["-y", "-loop", "1", "-i", poster.path, "-t", "1", "-r", "30",
+                       "-c:v", "libx264", "-pix_fmt", "yuv420p", movie.path])
+        let model = AppModel(persistsPreferences: false, projectsFolder: library)
+        await model.importVideos([movie])
+        guard let project = model.projectURL else { throw HarnessError("privacy fixture import failed") }
+        model.addManualMask()
+        let manual = model.document.masks
+        model.privacyPhraseText = "beacon labs"
+        model.hideSensitiveOnTake()
+        let blocked = !model.canExport && model.isScanningText
+        model.cancelTextScan()
+        let cancelled = model.canExport && !model.isScanningText
+        model.hideSensitiveOnTake()
+        while model.isScanningText { try await Task.sleep(for: .milliseconds(50)) }
+        let masks = model.document.masks
+        let found = model.canExport && model.finish.hideSensitive && model.lastError == nil &&
+            masks.contains { $0.label == "phrase" } && masks.contains { $0.label == "email" }
+        model.undo()
+        let restored = model.document.masks == manual
+        model.redo()
+        model.presentDashboard()
+        let cleared = model.privacyPhraseText.isEmpty
+        model.openRecent(project)
+        let data = try Data(contentsOf: project.appendingPathComponent(ProjectPackage.manifestName))
+        let privateManifest = !String(decoding: data, as: UTF8.self).lowercased().contains("beacon")
+        return [
+            ["feature": "Scan blocks export, cancels, restarts and covers a local phrase and email",
+             "ok": blocked && cancelled && found],
+            ["feature": "Privacy undo, redo and reopen preserve covers without storing search terms",
+             "ok": restored && found && cleared && model.document.masks == masks && privateManifest]
+        ]
+    }
+
     static func backgroundChecks(document: ProjectDocument, project: URL, root: URL) async throws -> [[String: Any]] {
         var checks: [[String: Any]] = []
         guard let renderer = LabBackgroundRenderer.shared else { throw HarnessError("Metal backgrounds unavailable") }
@@ -251,6 +303,24 @@ struct PeloraHarness {
                     }
                     return Data(bytes: bytes, count: w * h * 4)
                 }
+                if preset.family == .meadow {
+                    // On a cold GPU the very first animated brush pass can round edges
+                    // differently. Bound that difference separately, then test seeks and
+                    // speed changes below with exact byte comparisons on the warm pipeline.
+                    let first = try pixels(0)
+                    _ = try pixels(1)
+                    let repeated = try pixels(0)
+                    var changed = 0, maxDelta = 0
+                    if first != repeated {
+                        for i in first.indices where first[i] != repeated[i] {
+                            changed += 1
+                            maxDelta = max(maxDelta, abs(Int(first[i]) - Int(repeated[i])))
+                        }
+                    }
+                    checks.append(["feature": "\(preset) \(w)×\(h) initial brush pass",
+                                   "changedChannels": changed, "maxDelta": maxDelta,
+                                   "ok": maxDelta <= 12 && changed * 500 <= first.count])
+                }
                 let start = try pixels(0), later = try pixels(1)
                 let replay = try pixels(0), stopped = try pixels(1, speed: 0), twice = try pixels(0.5, speed: 2)
                 checks.append(["feature": "\(preset) \(w)×\(h) motion, seek and speed",
@@ -258,7 +328,7 @@ struct PeloraHarness {
             }
         }
 
-        for preset in [MotionPreset.drift, .ribbons, .daisies] {
+        for preset in [MotionPreset.drift, .ribbons, .daisies, .lagoon, .halo, .honey, .aurora, .prism, .bokeh] {
             var film = document
             film.style = StageStyle()
             film.style.background = BackgroundStyle(kind: .motion, motion: MotionBackground(preset: preset))
@@ -292,6 +362,39 @@ struct PeloraHarness {
 
     static func extraChecks(document: ProjectDocument, project: URL, root: URL) async throws -> [[String: Any]] {
         var results: [[String: Any]] = []
+        var guided = document
+        let sampler = MediaSampler()
+        func guideFrame() -> [UInt8]? {
+            guard let frame = ExportService.renderFrame(document: guided, projectDirectory: project, time: 0.8,
+                                                        canvas: CGSize(width: 640, height: 360), sampler: sampler) else { return nil }
+            return rgba(frame)
+        }
+        let original = guideFrame()
+        var guideFinish = guided.resolvedFinish
+        guideFinish.socialGuide = true
+        guided.finish = guideFinish
+        guided.style.framingGuide = .shorts
+        results.append(["feature": "Framing guides never enter export or copied frames",
+                        "ok": original != nil && guideFrame() == original])
+        guided.masks = [MaskRegion(takeID: guided.takes[0].id, sourceStart: 0, sourceEnd: 1,
+                                   rect: Rect2(x: 0.12, y: 0.1, width: 0.15, height: 0.15), label: "manual", blur: true)]
+        let covered = guideFrame()
+        guideFinish.focusGlass = true
+        guided.finish = guideFinish
+        results.append(["feature": "Magnifier cannot repeat the original picture during a cover",
+                        "ok": covered != nil && guideFrame() == covered])
+        guided = document
+        guided.export.format = .gif
+        guided.export.longEdge = 640
+        guided.export.gifRepeats = 2
+        let loopURL = root.appendingPathComponent("repeat-twice.gif")
+        try await ExportService.export(document: guided, projectDirectory: project, to: loopURL) { _ in }
+        if let source = CGImageSourceCreateWithURL(loopURL as CFURL, nil),
+           let props = CGImageSourceCopyProperties(source, nil) as? [String: Any],
+           let gif = props[kCGImagePropertyGIFDictionary as String] as? [String: Any] {
+            results.append(["feature": "GIF repeat count survives encoding",
+                            "ok": (gif[kCGImagePropertyGIFLoopCount as String] as? Int) == 2])
+        } else { throw HarnessError("Could not inspect GIF properties") }
         // A 30 Hz, static source still needs a distinct camera pose at each
         // export timestamp. Verify both the cadence and the actual motion.
         var smooth = document
@@ -762,6 +865,34 @@ struct PeloraHarness {
         results.append(["feature": "Both narration and Mac audio present in editor and export",
                         "ok": preview.voice > 0.02 && preview.mac > 0.02 && final.voice > 0.02 && final.mac > 0.02,
                         "preview": [preview.voice, preview.mac], "export": [final.voice, final.mac]])
+
+        // Compare each synthetic tone to its own unedited level. This also catches
+        // incorrectly replacing the clip gain with an independent source gain.
+        let mixes = [("voice-only", 1.0, 0.0, 1.0), ("mac-only", 0.0, 1.0, 1.0),
+                     ("balanced", 0.5, 1.0, 0.5)]
+        for (name, mic, video, clip) in mixes {
+            var film = document
+            var finish = film.resolvedFinish
+            finish.microphoneVolume = mic
+            finish.videoVolume = video
+            film.finish = finish
+            film.timeline.clips[0].volume = clip
+            guard let soundtrack = try await ExportService.previewSoundtrack(document: film, projectDirectory: project) else {
+                throw HarnessError("Missing \(name) preview soundtrack")
+            }
+            let live = try await tones(soundtrack.composition, mix: soundtrack.mix)
+            let file = exported.deletingLastPathComponent().appendingPathComponent("export-mix-\(name).mp4")
+            try await ExportService.export(document: film, projectDirectory: project, to: file) { _ in }
+            let saved = try await tones(AVURLAsset(url: file))
+            func matches(_ level: Double, _ baseline: Double, _ gain: Double) -> Bool {
+                guard baseline > 0.02 else { return false }
+                return gain == 0 ? level < 0.001 : abs(level / baseline - gain * clip) < 0.06
+            }
+            results.append(["feature": "Independent voice and video levels in editor and export (\(name))",
+                            "ok": matches(live.voice, preview.voice, mic) && matches(live.mac, preview.mac, video) &&
+                                  matches(saved.voice, final.voice, mic) && matches(saved.mac, final.mac, video),
+                            "preview": [live.voice, live.mac], "export": [saved.voice, saved.mac]])
+        }
         var edited = document
         edited.timeline.clips[0].volume = 0
         if let silent = try await ExportService.previewSoundtrack(document: edited, projectDirectory: project) {
@@ -1020,7 +1151,7 @@ struct PeloraHarness {
             return rgba(strip)
         }
 
-        for preset in [MotionPreset.drift, .symbols, .night] {
+        for preset in [MotionPreset.drift, .symbols, .night, .aurora, .contours, .eclipse] {
             model.document.style.background = BackgroundStyle(kind: .motion, motion: MotionBackground(preset: preset))
             model.finish.backgroundBlur = preset == .night ? 0.55 : 0
             let name = "\(preset) playback, backward seek and zero speed"
@@ -1172,6 +1303,35 @@ struct PeloraHarness {
         check("Empty timeline disables editing", editor.selectedClipID == nil && !editor.canSplit && !editor.canAddZoom && editor.playhead == 0)
         editor.undo()
         check("Undo restores removed final clip", editor.selectedClipID == second && editor.document.timeline.clips.count == 1)
+        editor.undo()
+        let clips = editor.document.timeline.clips
+        guard clips.count == 2 else { return results + [["feature": "Restore both clips", "ok": false]] }
+        editor.copyClipSettings(clips[0])
+        editor.pasteClipSettings(to: clips[1].id)
+        check("Copy clip settings keeps cuts and identity", editor.document.timeline.clips[1].id == clips[1].id &&
+              editor.document.timeline.clips[1].sourceStart == clips[1].sourceStart &&
+              editor.document.timeline.clips[1].speed == clips[0].speed)
+        editor.undo()
+        check("Paste clip settings undoes in one step", editor.document.timeline.clips == clips)
+        editor.applySpeedToAll(clips[0])
+        check("Apply speed to all", editor.document.timeline.clips.allSatisfy { $0.speed == clips[0].speed })
+        editor.undo()
+        editor.seek(to: 0)
+        editor.stepFrame(1)
+        check("One frame at output rate", abs(editor.playhead - 1 / Double(editor.document.export.fps)) < 0.00001)
+        editor.zoomTimeline(to: 4)
+        check("Timeline zoom leaves the film’s zooms intact", editor.viewport.scale == 4 && editor.document.zooms.count == 2)
+        editor.document.zooms = []
+        editor.copyZoom(automatic)
+        editor.pasteZoom()
+        let copy = editor.document.zooms.first
+        check("Paste creates a bounded manual zoom", copy?.generated == false && copy?.id != automatic.id &&
+              copy?.scale == automatic.scale && (copy?.sourceEnd ?? 100) <= clips[0].sourceEnd)
+        editor.pasteZoom()
+        check("Overlapping zoom paste is blocked", editor.document.zooms.count == 1)
+        editor.applyZoomScaleToAll(ZoomSegment(takeID: automatic.takeID, sourceStart: 0, sourceEnd: 1, scale: 2.35))
+        check("Scale all keeps timing", editor.document.zooms.first?.scale == 2.35 &&
+              editor.document.zooms.first?.sourceStart == copy?.sourceStart)
         return results
     }
 

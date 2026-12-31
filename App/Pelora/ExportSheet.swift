@@ -42,6 +42,8 @@ struct ExportSheet: View {
                 ]
             )
             if model.document.export.format == .gif {
+                PeloraMenu(title: "GIF repeats", selection: $model.document.export.gifRepeats,
+                           options: [(0, "Forever"), (1, "Repeat once"), (2, "Repeat twice"), (4, "Repeat four times")])
                 let spec = model.document.export
                 let canvas = spec.canvas(aspect: model.document.style.aspect)
                 let size = spec.gifSize(for: CGSize(width: canvas.width, height: canvas.height))
@@ -66,7 +68,7 @@ struct ExportSheet: View {
             if model.isExporting {
                 ProgressView(value: model.exportProgress)
                     .tint(PeloraTheme.lagoon)
-                Text("Rendering the film.")
+                Text(model.exportStatus)
                     .font(PeloraTheme.caption)
                     .foregroundStyle(PeloraTheme.mute)
             }
@@ -79,7 +81,7 @@ struct ExportSheet: View {
                     Task { await model.exportFilm() }
                 }
                 .buttonStyle(PeloraButtonStyle(kind: .primary, size: .lg))
-                .disabled(model.isExporting || model.document.takes.isEmpty)
+                .disabled(!model.canExport)
                 .accessibilityLabel("Export")
             }
         }

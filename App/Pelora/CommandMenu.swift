@@ -14,6 +14,11 @@ struct CommandMenuSheet: View {
             actions.append((model.dashboardAction, { model.presentDashboard() }))
         }
         guard model.workspace == .editor else { return actions }
+        if model.canExport {
+            actions.append(("Export", { model.showExporter = true }))
+            actions.append(("Quick export", { Task { await model.exportFilm() } }))
+            actions.append(("Copy this frame", { model.copyCurrentFrame() }))
+        }
         return actions + [
             ("Play or pause", { model.togglePlayback() }),
             ("Split at the playhead", { model.splitAtPlayhead() }),
@@ -21,8 +26,9 @@ struct CommandMenuSheet: View {
             ("Write captions", { Task { await model.generateCaptions() } }),
             ("Shorten long pauses", { model.shortenPauses() }),
             ("Cut filler lines", { model.removeFillerLines() }),
-            ("Copy this frame", { model.copyCurrentFrame() }),
-            ("Export", { model.showExporter = true }),
+            ("Fit timeline", { model.zoomTimeline(to: 1) }),
+            ("Zoom timeline in", { model.zoomTimeline(to: model.viewport.scale * 2) }),
+            ("Zoom timeline out", { model.zoomTimeline(to: model.viewport.scale / 2) }),
             ("Show notes", {
                 model.showNotes = true
                 SpeakerNotesPanel.shared.show(model: model)

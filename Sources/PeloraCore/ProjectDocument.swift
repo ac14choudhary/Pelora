@@ -69,7 +69,7 @@ public struct ProjectDocument: Equatable, Sendable, Codable {
             style.padding = StageStyle().padding
         }
         cursorStyle = preset.cursorStyle
-        finish = preset.finish
+        finish = preset.finish.preservingProjectState(from: resolvedFinish)
         export = preset.export
         export.longEdge = longEdge
     }
@@ -149,5 +149,24 @@ public enum ProjectPackage {
     public static func read(from directory: URL) throws -> ProjectDocument {
         let data = try Data(contentsOf: directory.appendingPathComponent(manifestName))
         return try ProjectDocument.decode(data)
+    }
+}
+
+extension FilmFinish {
+    /// Looks change visual settings. They do not bring along project media,
+    /// timeline edits or privacy decisions from the source film.
+    public func preservingProjectState(from film: FilmFinish) -> FilmFinish {
+        var value = self
+        value.annotations = film.annotations
+        value.flags = film.flags
+        value.playhead = film.playhead
+        value.smoothClips = film.smoothClips
+        value.faceBlurTakes = film.faceBlurTakes
+        value.hideSensitive = film.hideSensitive
+        value.musicFile = film.musicFile
+        value.microphoneVolume = film.microphoneVolume
+        value.videoVolume = film.videoVolume
+        value.hiddenShortcuts = film.hiddenShortcuts
+        return value
     }
 }

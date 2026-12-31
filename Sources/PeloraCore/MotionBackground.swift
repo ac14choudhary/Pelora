@@ -4,26 +4,31 @@ public enum MotionFamily: String, CaseIterable, Sendable {
     case dither = "Dither"
     case ascii = "ASCII"
     case meadow = "Meadow"
+    case aura = "Aura"
+    case lines = "Lines"
+    case orbit = "Orbit"
 
     public var presets: [MotionPreset] {
-        switch self {
-        case .dither: [.drift, .current, .eddy]
-        case .ascii: [.diffusion, .ribbons, .symbols]
-        case .meadow: [.daisies, .poppies, .night]
-        }
+        MotionPreset.allCases.filter { $0.family == self }
     }
 }
 
 public enum MotionPreset: String, Codable, Sendable, CaseIterable {
-    case drift, current, eddy
-    case diffusion, ribbons, symbols
-    case daisies, poppies, night
+    case drift, current, eddy, lagoon, saffron, cobalt
+    case diffusion, ribbons, symbols, cascade, halo, signal
+    case daisies, poppies, night, lilac, honey, frost
+    case dawn, aurora, silk
+    case contours, prism, tides
+    case stardust, bokeh, eclipse
 
     public var family: MotionFamily {
         switch self {
-        case .drift, .current, .eddy: .dither
-        case .diffusion, .ribbons, .symbols: .ascii
-        case .daisies, .poppies, .night: .meadow
+        case .drift, .current, .eddy, .lagoon, .saffron, .cobalt: .dither
+        case .diffusion, .ribbons, .symbols, .cascade, .halo, .signal: .ascii
+        case .daisies, .poppies, .night, .lilac, .honey, .frost: .meadow
+        case .dawn, .aurora, .silk: .aura
+        case .contours, .prism, .tides: .lines
+        case .stardust, .bokeh, .eclipse: .orbit
         }
     }
 }

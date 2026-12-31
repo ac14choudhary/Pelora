@@ -4,18 +4,16 @@ import PeloraCore
 import Vision
 
 enum VisionRedactor {
-    /// Samples a frame, reads text on device, and returns masks for sensitive strings.
-    static func masks(in image: CGImage, takeID: UUID, sourceTime: Double) -> [MaskRegion] {
+    /// A mask covers the whole recognized line. Only categories leave this function.
+    static func regions(in image: CGImage, phrases: [String] = []) throws -> [DetectedRegion] {
         let request = VNRecognizeTextRequest()
         request.recognitionLevel = .accurate
-        let handler = VNImageRequestHandler(cgImage: image, options: [:])
-        try? handler.perform([request])
-        let observations = request.results ?? []
-        var masks: [MaskRegion] = []
-        for observation in observations {
-            guard let text = observation.topCandidates(1).first?.string else { continue }
-            let hits = RedactionScanner.scan(text)
-            guard !hits.isEmpty else { continue }
+        request.customWords = phrases
+        try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
+        return (request.results ?? []).compactMap { observation in
+            guard let text = observation.topCandidates(1).first?.string else { return nil }
+            let hits = RedactionScanner.scan(text, phrases: phrases)
+            guard !hits.isEmpty else { return nil }
             let box = observation.boundingBox
             // Vision uses a bottom-left origin. Capture space uses a top-left origin.
             let rect = Rect2(
@@ -24,17 +22,8 @@ enum VisionRedactor {
                 width: box.width,
                 height: box.height
             )
-            masks.append(
-                MaskRegion(
-                    takeID: takeID,
-                    sourceStart: max(0, sourceTime - 0.4),
-                    sourceEnd: sourceTime + 1.2,
-                    rect: rect,
-                    label: hits.map(\.kind.rawValue).joined(separator: ", "),
-                    blur: true
-                )
-            )
+            let categories = Set(hits.map(\.kind.rawValue)).sorted()
+            return DetectedRegion(rect: rect, label: categories.joined(separator: ", "))
         }
-        return masks
     }
 }

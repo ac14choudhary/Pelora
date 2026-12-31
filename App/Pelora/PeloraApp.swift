@@ -55,7 +55,7 @@ struct PeloraApp: App {
             CommandGroup(after: .pasteboard) {
                 Button("Copy This Frame") { model.copyCurrentFrame() }
                     .keyboardShortcut("c", modifiers: [.command, .shift])
-                    .disabled(model.usesLauncher || model.busy || model.document.timeline.clips.isEmpty)
+                    .disabled(!model.canExport)
             }
             CommandGroup(after: .sidebar) {
                 Button(model.isPlaying ? "Pause" : "Play") { model.togglePlayback() }
@@ -69,6 +69,27 @@ struct PeloraApp: App {
                 }
                 Button("Shortcuts") { model.showShortcutList = true }
                     .keyboardShortcut("/", modifiers: [.command])
+            }
+            CommandMenu("Timeline") {
+                Button("Zoom In") { model.zoomTimeline(to: model.viewport.scale * 2) }
+                    .keyboardShortcut("=", modifiers: .command)
+                    .disabled(model.usesLauncher || model.busy || model.viewport.scale >= 16)
+                Button("Zoom Out") { model.zoomTimeline(to: model.viewport.scale / 2) }
+                    .keyboardShortcut("-", modifiers: .command)
+                    .disabled(model.usesLauncher || model.busy || model.viewport.scale <= 1)
+                Button("Fit Timeline") { model.zoomTimeline(to: 1) }
+                    .keyboardShortcut("0", modifiers: .command)
+                    .disabled(model.usesLauncher || model.busy)
+                Divider()
+                Button("Previous Frame") { model.stepFrame(-1) }
+                    .disabled(model.usesLauncher || model.busy || model.playhead == 0)
+                Button("Next Frame") { model.stepFrame(1) }
+                    .disabled(model.usesLauncher || model.busy || model.playhead >= model.document.timeline.outputDuration)
+                Toggle("Loop Preview", isOn: $model.repeatPreview)
+                    .disabled(model.usesLauncher || model.busy)
+                Divider()
+                Button("Paste Zoom at Playhead") { model.pasteZoom() }
+                    .disabled(model.usesLauncher || !model.canAddZoom || model.copiedZoom == nil)
             }
             CommandMenu("Take") {
                 Button("Record Screen…") { model.presentRecorder() }.disabled(model.busy)
@@ -87,11 +108,14 @@ struct PeloraApp: App {
                 Button("Add a Cover") { model.addManualMask() }.disabled(model.usesLauncher || model.busy)
             }
             CommandMenu("Export") {
+                Button("Quick Export…") { Task { await model.exportFilm() } }
+                    .keyboardShortcut("e", modifiers: [.command, .shift])
+                    .disabled(!model.canExport)
                 Button("Export Film…") { model.showExporter = true }
                     .keyboardShortcut("e")
-                    .disabled(model.usesLauncher || model.busy || model.document.timeline.clips.isEmpty)
+                    .disabled(!model.canExport)
                 Button("Copy This Frame") { model.copyCurrentFrame() }
-                    .disabled(model.usesLauncher || model.busy || model.document.timeline.clips.isEmpty)
+                    .disabled(!model.canExport)
                 Button("Save Captions…") { model.exportCaptions() }
                     .disabled(model.document.captions.isEmpty)
             }
@@ -135,7 +159,7 @@ struct PeloraApp: App {
             Divider()
             Button("Open Film…") { model.openProject() }.disabled(model.busy)
             Button("Export…") { model.showExporter = true }
-                .disabled(model.usesLauncher || model.busy || model.document.timeline.clips.isEmpty)
+                .disabled(!model.canExport)
         }
     }
 }

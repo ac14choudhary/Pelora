@@ -5,6 +5,7 @@ public enum SensitiveKind: String, Codable, Sendable {
     case phone
     case card
     case secret
+    case phrase
 }
 
 public struct SensitiveMatch: Equatable, Sendable {
@@ -50,7 +51,14 @@ public struct MaskRegion: Equatable, Sendable, Codable, Identifiable {
 }
 
 public enum RedactionScanner {
-    public static func scan(_ text: String) -> [SensitiveMatch] {
+    public static func phrases(in input: String) -> [String] {
+        var seen = Set<String>()
+        return input.split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty && seen.insert($0.lowercased()).inserted }
+    }
+
+    public static func scan(_ text: String, phrases: [String] = []) -> [SensitiveMatch] {
         var matches: [SensitiveMatch] = []
         matches.append(contentsOf: find(text, pattern: #"[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}"#, kind: .email))
         matches.append(contentsOf: find(text, pattern: #"(?:\+?\d[\d\s().-]{7,}\d)"#, kind: .phone))
@@ -59,7 +67,31 @@ public enum RedactionScanner {
         matches.append(contentsOf: find(text, pattern: #"\bAKIA[0-9A-Z]{16}\b"#, kind: .secret))
         matches.append(contentsOf: find(text, pattern: #"\bghp_[A-Za-z0-9]{20,}\b"#, kind: .secret))
         matches.append(contentsOf: find(text, pattern: #"\bxox[baprs]-[A-Za-z0-9-]{10,}\b"#, kind: .secret))
+        for phrase in phrases where !phrase.isEmpty {
+            var cursor = text.startIndex
+            while cursor < text.endIndex,
+                  let range = text.range(of: phrase, options: .caseInsensitive, range: cursor..<text.endIndex),
+                  !range.isEmpty {
+                matches.append(SensitiveMatch(kind: .phrase, text: String(text[range]), range: range))
+                cursor = range.upperBound
+            }
+        }
         return matches
+    }
+
+    /// Retain previous scans, even when the user has cleared their private phrase list.
+    /// Only add a new blur if its area and time are not already covered.
+    public static func newCovers(_ candidates: [MaskRegion], existing: [MaskRegion]) -> [MaskRegion] {
+        var byStart = Dictionary(grouping: existing, by: \.sourceStart)
+        return candidates.filter { mask in
+            let duplicate = byStart[mask.sourceStart]?.contains {
+                $0.takeID == mask.takeID && $0.sourceEnd == mask.sourceEnd &&
+                $0.rect == mask.rect && $0.blur == true && $0.highlight != true &&
+                $0.label != "face" && $0.label != "face-camera" && $0.label != "manual"
+            } ?? false
+            if !duplicate { byStart[mask.sourceStart, default: []].append(mask) }
+            return !duplicate
+        }
     }
 
     public static func redacted(_ text: String) -> String {

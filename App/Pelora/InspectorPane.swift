@@ -126,6 +126,21 @@ struct InspectorPane: View {
             slider("Inset", value: $model.document.style.inset, range: 0...0.06)
             PeloraToggle(title: "Device frame", isOn: finishBinding(\.deviceFrame))
             PeloraToggle(title: "Safe-area guides", isOn: finishBinding(\.socialGuide))
+            if model.finish.socialGuide {
+                PeloraMenu(title: "Preview", selection: Binding(
+                    get: { model.document.style.framingGuide ?? .standard },
+                    set: { model.document.style.framingGuide = $0 }
+                ), options: FramingGuide.allCases.map { ($0, $0.rawValue) })
+                Text("Approximate overlay. Guides stay out of exported videos and frame copies.")
+                    .font(PeloraTheme.label).foregroundStyle(PeloraTheme.mute)
+                    .fixedSize(horizontal: false, vertical: true)
+                if (model.document.style.framingGuide ?? .standard) != .standard && model.document.style.aspect != .vertical {
+                    Button("Use vertical canvas (9∶16)") {
+                        model.checkpoint()
+                        model.document.style.aspect = .vertical
+                    }.buttonStyle(PeloraButtonStyle(size: .sm))
+                }
+            }
         }
         PeloraSection(title: "Shadow") {
             slider("Opacity", value: $model.document.style.shadow, range: 0...1)
@@ -282,26 +297,19 @@ struct InspectorPane: View {
     }
 
     @ViewBuilder private var pointerControls: some View {
-        PeloraSection(title: "Pointer") {
-            CursorPreview(
-                glyph: model.finish.cursorGlyph,
-                paint: model.finish.cursorPaint,
-                fill: model.finish.cursorFill,
-                outline: model.finish.cursorOutline,
-                size: model.document.cursorStyle.size,
-                shadow: model.finish.cursorShadow,
-                shadowStrength: model.finish.cursorShadowStrength,
-                clickMark: model.finish.clickMark,
-                clickTint: model.finish.clickTint,
-                clickScale: model.finish.clickScale,
-                press: model.finish.cursorPress,
-                tilt: model.finish.cursorTilt
-            )
+        PeloraSection(title: "Pointer", detail: model.finish.cursorGlyph.label) {
+            if let clip = model.selectedClip, clip.hideCursor {
+                PeloraToggle(title: "Hide on this clip", isOn: hideCursorBinding(clip))
+            }
+            CursorPreview(finish: model.finish, style: model.document.cursorStyle)
+            CursorShapePicker(model: model)
+            CursorSizePicker(model: model)
+            PeloraToggle(title: "Use recorded shapes", isOn: finishBinding(\.autoCursorKind))
+                .kitTooltip("Follow text and hand cursors during recording. Choosing a shape turns this off.")
             PeloraToggle(title: "Hide pointer", isOn: $model.document.cursorStyle.hidden)
-            slider("Size", value: $model.document.cursorStyle.size, range: 0.7...2.4)
-            PeloraToggle(title: "Follow recorded pointer type", isOn: finishBinding(\.autoCursorKind))
-            PeloraMenu(title: "Pointer shape", selection: finishBinding(\.cursorGlyph), options: CursorGlyph.allCases.map { ($0, $0.label) })
-            PeloraMenu(title: "Fill", selection: finishBinding(\.cursorPaint), options: CursorFill.allCases.map { ($0, $0.label) })
+            if ![.ring, .dot, .touch, .outlineArrow, .filledArrow].contains(model.finish.cursorGlyph) {
+                PeloraMenu(title: "Fill", selection: finishBinding(\.cursorPaint), options: CursorFill.allCases.map { ($0, $0.label) })
+            }
         }
         PeloraSection(title: "Motion") {
             PeloraSegmented(
@@ -315,15 +323,16 @@ struct InspectorPane: View {
             slider("Trail length", value: trailBinding, range: 0...8, format: "%.0f")
         }
         PeloraSection(title: "Color and shadow") {
+            CursorColorPicker(model: model)
             HStack(spacing: 8) {
                 PeloraField(placeholder: "#FEFDFB", text: $model.cursorFillHex, label: "Pointer color")
-                Button("Fill") { model.applyCursorFillHex() }
+                Button("Fill") { model.checkpoint(); model.applyCursorFillHex() }
                     .buttonStyle(PeloraButtonStyle(size: .sm))
                     .frame(width: 88)
             }
             HStack(spacing: 8) {
                 PeloraField(placeholder: "#1A1714", text: $model.cursorOutlineHex, label: "Outline color")
-                Button("Outline") { model.applyCursorOutlineHex() }
+                Button("Outline") { model.checkpoint(); model.applyCursorOutlineHex() }
                     .buttonStyle(PeloraButtonStyle(size: .sm))
                     .frame(width: 88)
             }
@@ -348,7 +357,21 @@ struct InspectorPane: View {
             PeloraToggle(title: "Fade when still", isOn: $model.document.cursorStyle.hideWhenIdle)
             slider("Idle hide delay", value: $model.document.cursorStyle.idleDelay, range: 0.4...4, format: "%.1fs")
             PeloraToggle(title: "Fade while typing", isOn: finishBinding(\.fadeCursorWhileTyping))
-            PeloraToggle(title: "Return pointer to start", isOn: finishBinding(\.loopCursor))
+            PeloraToggle(title: "Freeze at the end", isOn: Binding(
+                get: { model.finish.freezeCursorAtEnd },
+                set: { enabled in
+                    model.finish.freezeCursorAtEnd = enabled
+                    if enabled { model.finish.loopCursor = false }
+                }
+            ))
+            .kitTooltip("Hold the pointer for the final half second to hide the trip to Stop.")
+            PeloraToggle(title: "Return pointer to start", isOn: Binding(
+                get: { model.finish.loopCursor },
+                set: { enabled in
+                    model.finish.loopCursor = enabled
+                    if enabled { model.finish.freezeCursorAtEnd = false }
+                }
+            ))
             PeloraToggle(title: "Hide pointer at the end", isOn: finishBinding(\.hideCursorNearEnd))
             PeloraToggle(title: "Spotlight around pointer", isOn: finishBinding(\.cursorSpotlight))
             slider("Spotlight size", value: finishBinding(\.spotlightRadius), range: 0.06...0.4)
@@ -453,6 +476,8 @@ struct InspectorPane: View {
             if let clip = model.selectedClip, let take = model.document.take(id: clip.takeID) {
                 slider("Speed", value: speedBinding(clip), range: 0.5...4, format: "%.2g×")
                 slider("Volume", value: volumeBinding(clip), range: 0...1)
+                Menu("Clip settings") { ClipActions(model: model, clip: clip) }
+                    .kitTooltip("Copy or paste speed, volume and pointer visibility, or apply speed across the film.")
                 slider("Trim start", value: trimStartBinding(clip, take: take), range: 0...max(clip.sourceEnd - 0.05, 0.001), format: "%.2f s")
                 slider("Trim end", value: trimEndBinding(clip, take: take), range: (clip.sourceStart + 0.05)...max(take.duration, clip.sourceStart + 0.051), format: "%.2f s")
                 if take.cursor.hasPointerTrack {
@@ -562,6 +587,22 @@ struct InspectorPane: View {
                 }
             }
         }
+        if model.selectedZoomID != nil || model.copiedZoom != nil {
+            PeloraSection(title: "Reuse zoom") {
+                if let zoom = model.document.zooms.first(where: { $0.id == model.selectedZoomID }) {
+                    Button("Copy zoom") { model.copyZoom(zoom) }
+                        .buttonStyle(PeloraButtonStyle(size: .sm))
+                    Button("Apply scale to all zooms") { model.applyZoomScaleToAll(zoom) }
+                        .buttonStyle(PeloraButtonStyle(size: .sm))
+                        .disabled(model.document.zooms.count < 2)
+                }
+                if model.copiedZoom != nil {
+                    Button("Paste zoom at playhead") { model.pasteZoom() }
+                        .buttonStyle(PeloraButtonStyle(size: .sm))
+                        .disabled(!model.canAddZoom)
+                }
+            }
+        }
         PeloraSection(title: "Motion") {
             PeloraToggle(title: "Instant transitions", isOn: Binding(
                 get: { model.document.zoomSettings.instant || model.finish.instantZoom },
@@ -634,7 +675,7 @@ struct InspectorPane: View {
     }
 
     @ViewBuilder private var audioPanel: some View {
-        PeloraSection(title: "Sound") {
+        PeloraSection(title: "Selected clip") {
             if let clip = model.selectedClip {
                 if let take = model.document.take(id: clip.takeID) {
                     let hasMic = take.microphoneFile != nil
@@ -645,6 +686,11 @@ struct InspectorPane: View {
                 }
                 slider("Clip volume", value: volumeBinding(clip), range: 0...1)
             }
+        }
+        PeloraSection(title: "Film mix") {
+            mixLevel("Microphone", \.microphoneVolume)
+                .disabled(!model.document.takes.contains { $0.microphoneFile != nil })
+            mixLevel("Mac and video audio", \.videoVolume)
             PeloraToggle(title: "Clean the voice", isOn: finishBinding(\.cleanVoice))
                 .disabled(!model.document.takes.contains { $0.microphoneFile != nil })
             PeloraToggle(title: "Click sounds", isOn: finishBinding(\.clickSounds))
@@ -660,12 +706,31 @@ struct InspectorPane: View {
         }
     }
 
+    private func mixLevel(_ title: String, _ keyPath: WritableKeyPath<FilmFinish, Double>) -> some View {
+        let gain = finishBinding(keyPath)
+        return slider(title, value: Binding(
+            get: { gain.wrappedValue * 100 },
+            set: { gain.wrappedValue = $0.rounded() / 100 }
+        ), range: 0...100, format: "%.0f%%")
+        .help("Applies across the film. Set to zero to mute this source. Press Play to hear the mix.")
+    }
+
     @ViewBuilder private var captionsPanel: some View {
         PeloraSection(title: "Captions") {
-            Button("Generate captions") {
+            Picker("Language", selection: $model.captionLocaleID) {
+                Text("Mac default").tag("")
+                ForEach(SpeechCaptioner.languages, id: \.id) { item in
+                    Text(item.name).tag(item.id)
+                }
+            }
+            .font(PeloraTheme.label)
+            .disabled(model.isTranscribing)
+            .kitTooltip("Transcription runs on this Mac. Local support varies by language.")
+            Button(model.isTranscribing ? "Transcribing…" : "Generate captions") {
                 Task { await model.generateCaptions() }
             }
             .buttonStyle(PeloraButtonStyle(size: .sm))
+            .disabled(model.isTranscribing)
             PeloraToggle(title: "Show captions", isOn: $model.document.style.showCaptions)
             slider("Caption size", value: finishBinding(\.captionScale), range: 0.7...1.6)
             PeloraToggle(title: "Captions at the top", isOn: finishBinding(\.captionAtTop))
@@ -709,12 +774,52 @@ struct InspectorPane: View {
     @ViewBuilder private var privacyPanel: some View {
         PeloraSection(title: "Sensitive text") {
             PeloraToggle(title: "Hide sensitive text", isOn: finishBinding(\.hideSensitive))
-            Button("Find and cover text") { model.hideSensitiveOnTake() }
-                .buttonStyle(PeloraButtonStyle(size: .sm))
-            Button("Scan current frame") {
-                model.scanCurrentFrameForSecrets()
+            VStack(alignment: .leading, spacing: 6) {
+                HStack {
+                    Text("Custom phrases").font(PeloraTheme.section)
+                    Spacer()
+                    Button("Clear") { model.privacyPhraseText = "" }
+                        .buttonStyle(.link)
+                        .font(PeloraTheme.label)
+                        .disabled(model.privacyPhraseText.isEmpty || model.isScanningText)
+                        .kitTooltip("Clear phrases and keep existing covers")
+                }
+                TextEditor(text: $model.privacyPhraseText)
+                    .font(PeloraTheme.body)
+                    .autocorrectionDisabled()
+                    .scrollContentBackground(.hidden)
+                    .padding(6)
+                    .frame(height: 56)
+                    .background(.white, in: RoundedRectangle(cornerRadius: 8))
+                    .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(PeloraTheme.line))
+                    .disabled(model.isScanningText)
+                    .accessibilityLabel("Custom phrases, one per line")
+                Text("One per line. Phrases stay in this session. Only covers are saved.")
+                    .font(PeloraTheme.label)
+                    .foregroundStyle(PeloraTheme.mute)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            .buttonStyle(PeloraButtonStyle(size: .sm))
+            if let progress = model.textScanProgress {
+                HStack(spacing: 8) {
+                    ProgressView(value: progress)
+                        .accessibilityLabel("Scanning for sensitive text")
+                    Button("Cancel") { model.cancelTextScan() }
+                        .buttonStyle(PeloraButtonStyle(kind: .quiet, size: .sm))
+                }
+            } else {
+                HStack(spacing: 8) {
+                    Button("Scan clip") { model.hideSensitiveOnTake() }
+                        .kitTooltip("Cover sensitive text and custom phrases across this clip")
+                    Button("Scan frame") { model.scanCurrentFrameForSecrets() }
+                        .kitTooltip("Cover matches near the playhead")
+                }
+                .buttonStyle(PeloraButtonStyle(size: .sm))
+                .disabled(model.busy || model.selectedClip == nil)
+            }
+            Text("Scans can miss details. Review the full video before sharing.")
+                .font(PeloraTheme.label)
+                .foregroundStyle(PeloraTheme.clayInk)
+                .fixedSize(horizontal: false, vertical: true)
         }
         PeloraSection(title: "Faces") {
             PeloraToggle(title: "Blur faces on this take", isOn: faceBlurBinding)
