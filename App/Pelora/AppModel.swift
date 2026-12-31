@@ -12,11 +12,17 @@ import UniformTypeIdentifiers
 final class AppModel {
     static let shared = AppModel()
     private let persistsPreferences: Bool
+    private let projectsFolder: URL
+    @ObservationIgnored private var didBootstrap = false
+    @ObservationIgnored var reopenWindow: (() -> Void)?
 
     private let makeAudioPlayer: (AVPlayerItem) -> AVPlayer
 
-    init(persistsPreferences: Bool = true,
+    init(persistsPreferences: Bool = true, projectsFolder: URL? = nil,
          makeAudioPlayer: @escaping (AVPlayerItem) -> AVPlayer = { AVPlayer(playerItem: $0) }) {
+        let movies = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.homeDirectoryForCurrentUser
+        self.projectsFolder = projectsFolder ?? movies.appendingPathComponent("Pelora", isDirectory: true)
         self.makeAudioPlayer = makeAudioPlayer
         self.persistsPreferences = persistsPreferences
         capture.onStreamStopped = { [weak self] in
@@ -98,21 +104,61 @@ final class AppModel {
     var isStarting = false
     var isStopping = false
     weak var mainWindow: NSWindow?
-    var usesLauncher: Bool { document.takes.isEmpty || showRecorder || isRecording || isStarting }
-    var busy: Bool { isStarting || isRecording || isStopping || isExporting }
+    enum Workspace { case dashboard, recorder, editor }
+
+    var workspace: Workspace {
+        if showRecorder || isRecording || isStarting { return .recorder }
+        return document.takes.isEmpty ? .dashboard : .editor
+    }
+    var usesLauncher: Bool { workspace != .editor }
+    var isImporting = false
+    var busy: Bool { isStarting || isRecording || isStopping || isExporting || isImporting }
+    var importAction: String { document.takes.isEmpty ? "Import Video…" : "Add Video to Film…" }
+    var dashboardAction: String { document.takes.isEmpty ? "Show Dashboard" : "Save & Show Dashboard" }
+
+    func presentDashboard() {
+        guard !busy else { return }
+        returnToWindow()
+        stopPlayback()
+        if !document.takes.isEmpty {
+            do {
+                try save()
+            } catch {
+                lastError = "Couldn’t save this film. " + error.localizedDescription
+                return
+            }
+        }
+        if !document.takes.isEmpty || projectURL != nil {
+            projectURL = nil
+            document = ProjectDocument(name: "Untitled film")
+            if persistsPreferences { applyLastLookIfEmpty() }
+            undoStack.removeAll()
+            redoStack.removeAll()
+            selectedClipID = nil
+            selectedZoomID = nil
+            selectedLayoutID = nil
+            playhead = 0
+            refreshWaveform()
+        }
+        lastError = nil
+        showRecorder = false
+    }
 
     func presentRecorder() {
         guard !busy else { return }
         stopPlayback()
         lastError = nil
         showRecorder = true
-        mainWindow?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        returnToWindow()
     }
 
     private func returnToWindow() {
-        mainWindow?.makeKeyAndOrderFront(nil)
-        NSApp.activate(ignoringOtherApps: true)
+        if let mainWindow {
+            mainWindow.makeKeyAndOrderFront(nil)
+        } else {
+            reopenWindow?()
+        }
+        if persistsPreferences { NSApp?.activate(ignoringOtherApps: true) }
     }
 
     var selectedLayoutID: UUID?
@@ -126,6 +172,11 @@ final class AppModel {
     var cursorFillHex = "#FEFDFB"
     var cursorOutlineHex = "#1A1714"
     var recentProjects: [URL] = []
+    private var recentTitles: [String: String] = [:]
+
+    func filmTitle(for url: URL) -> String {
+        recentTitles[url.path] ?? url.deletingPathExtension().lastPathComponent
+    }
     var showShortcutList = false
 
     let capture = CaptureCoordinator()
@@ -183,6 +234,8 @@ final class AppModel {
     }
 
     func bootstrap() {
+        guard !didBootstrap else { return }
+        didBootstrap = true
         hotkeys.onToggleRecord = { [weak self] in
             Task { @MainActor in
                 guard let self else { return }
@@ -272,15 +325,23 @@ final class AppModel {
         }
     }
 
+    private func createProject() throws -> URL {
+        let files = FileManager.default
+        try files.createDirectory(at: projectsFolder, withIntermediateDirectories: true)
+        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
+        // Even two imports in the same second must have separate packages.
+        var name = "Film-\(stamp).pelora"
+        if files.fileExists(atPath: projectsFolder.appendingPathComponent(name).path) {
+            name = "Film-\(stamp)-\(UUID().uuidString.prefix(6)).pelora"
+        }
+        let url = projectsFolder.appendingPathComponent(name, isDirectory: true)
+        try files.createDirectory(at: url, withIntermediateDirectories: false)
+        return url
+    }
+
     func ensureProject() throws -> URL {
         if let projectURL { return projectURL }
-        let movies = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser
-        let folder = movies.appendingPathComponent("Pelora", isDirectory: true)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let stamp = ISO8601DateFormatter().string(from: Date()).replacingOccurrences(of: ":", with: "-")
-        let url = folder.appendingPathComponent("Film-\(stamp).pelora", isDirectory: true)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        let url = try createProject()
         projectURL = url
         return url
     }
@@ -454,43 +515,31 @@ final class AppModel {
         var finish = document.resolvedFinish
         finish.playhead = playhead
         document.finish = finish
+        try writeManifest(document, at: url)
+        if persistsPreferences { persistLastLook() }
+        rememberRecent(url)
+    }
+
+    private func writeManifest(_ film: ProjectDocument, at url: URL) throws {
         let manifest = url.appendingPathComponent(ProjectPackage.manifestName)
         let backup = url.appendingPathComponent("manifest.bak")
         if FileManager.default.fileExists(atPath: manifest.path) {
             try? FileManager.default.removeItem(at: backup)
             try? FileManager.default.copyItem(at: manifest, to: backup)
         }
-        try ProjectPackage.write(document, to: url)
-        if persistsPreferences { persistLastLook() }
-        rememberRecent(url)
+        try ProjectPackage.write(film, to: url)
     }
 
     func openProject() {
         guard !busy else { return }
+        returnToWindow()
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
         panel.canChooseFiles = false
         panel.allowsMultipleSelection = false
         panel.message = "Choose a Pelora film package."
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        do {
-            document = try ProjectPackage.read(from: url)
-            stopPlayback()
-            undoStack.removeAll()
-            redoStack.removeAll()
-            inspector = .frame
-            showRecorder = false
-            lastError = nil
-            projectURL = url
-            selectedZoomID = nil
-            selectedLayoutID = nil
-            seek(to: document.resolvedFinish.playhead)
-            statusMessage = "Opened \(document.name)."
-            rememberRecent(url)
-            refreshWaveform()
-        } catch {
-            lastError = error.localizedDescription
-        }
+        openRecent(url)
     }
 
     var selectedClipIndex: Int? {
@@ -796,10 +845,12 @@ final class AppModel {
                 audioURL: project.appendingPathComponent(audioName),
                 takeID: take.id
             )
+            guard project == projectURL, document.take(id: take.id) != nil else { return }
             document.captions.removeAll { $0.takeID == take.id }
             document.captions.append(contentsOf: cues)
             statusMessage = "Captions were written on this Mac."
         } catch {
+            guard project == projectURL else { return }
             lastError = error.localizedDescription
         }
     }
@@ -876,44 +927,66 @@ final class AppModel {
 
     func importVideo() {
         guard !busy else { return }
+        returnToWindow()
+        stopPlayback()
         let panel = NSOpenPanel()
-        panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie]
-        panel.allowsMultipleSelection = false
-        panel.message = "Choose a video to add as a take."
-        guard panel.runModal() == .OK, let source = panel.url else { return }
-        Task {
+        panel.allowedContentTypes = [.movie]
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Import"
+        panel.message = document.takes.isEmpty
+            ? "Choose one or more videos to start a film."
+            : "Choose videos to add to the end of this film."
+        guard panel.runModal() == .OK else { return }
+        let urls = panel.urls
+        Task { await importVideos(urls) }
+    }
+
+    func importVideos(_ sources: [URL]) async {
+        guard !busy, !sources.isEmpty else { return }
+        isImporting = true
+        defer { isImporting = false }
+        stopPlayback()
+        lastError = nil
+        let newFilm = document.takes.isEmpty
+        do {
+            let project = try projectURL ?? createProject()
+            var staged: [Take] = []
             do {
-                let project = try ensureProject()
-                let takeID = UUID()
-                let folder = project.appendingPathComponent("takes/\(takeID.uuidString)", isDirectory: true)
-                try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-                let destination = folder.appendingPathComponent("screen.mov")
-                try FileManager.default.copyItem(at: source, to: destination)
-                let asset = AVURLAsset(url: destination)
-                let duration = try await asset.load(.duration).seconds
-                let tracks = try await asset.loadTracks(withMediaType: .video)
-                let size = try await tracks.first?.load(.naturalSize) ?? CGSize(width: 1280, height: 720)
-                checkpoint()
-                let take = Take(
-                    id: takeID,
-                    name: source.deletingPathExtension().lastPathComponent,
-                    duration: max(duration, 0.2),
-                    pixelWidth: Int(abs(size.width)),
-                    pixelHeight: Int(abs(size.height)),
-                    screenFile: "takes/\(takeID.uuidString)/screen.mov"
-                )
-                document.appendTake(take)
-                inspector = .frame
+                staged = try await VideoImporter.stage(sources, in: project)
+                try Task.checkCancellation()
+                guard let first = staged.first else { throw CocoaError(.fileReadUnknown) }
+                var film = document
+                let firstIndex = film.timeline.clips.count
+                if newFilm { film.name = first.name }
+                for take in staged { film.appendTake(take) }
+                var finish = film.resolvedFinish
+                finish.playhead = film.timeline.outputStart(ofClipAt: firstIndex)
+                film.finish = finish
+                // Only switch films once all media and the new manifest are on disk.
+                try writeManifest(film, at: project)
+                if !newFilm { checkpoint() }
+                projectURL = project
+                document = film
+                if persistsPreferences { persistLastLook() }
+                rememberRecent(project)
                 showRecorder = false
-                lastError = nil
                 selectedZoomID = nil
                 selectedLayoutID = nil
-                seek(to: document.timeline.outputStart(ofClipAt: document.timeline.clips.count - 1))
-                statusMessage = "Imported \(take.name). This take has no pointer track."
-                try save()
+                inspector = .frame
+                seek(to: finish.playhead)
+                refreshWaveform()
+                statusMessage = staged.count == 1 ? "Imported \(first.name)." : "Imported \(staged.count) videos."
             } catch {
-                lastError = error.localizedDescription
+                VideoImporter.discard(staged, in: project)
+                if projectURL == nil {
+                    // rmdir only removes empty directories, never a user's files.
+                    _ = rmdir(project.appendingPathComponent("takes").path)
+                    _ = rmdir(project.path)
+                }
+                throw error
             }
+        } catch {
+            lastError = error.localizedDescription
         }
     }
 
@@ -1049,15 +1122,21 @@ final class AppModel {
         try? data.write(to: presetURL(), options: .atomic)
     }
 
+    @ObservationIgnored private var waveformTask: Task<Void, Never>?
+
     func refreshWaveform() {
+        waveformTask?.cancel()
+        waveform = []
         guard let projectURL,
               let clip = selectedClip ?? document.timeline.clips.first,
-              let take = document.take(id: clip.takeID) else {
-            waveform = []
-            return
-        }
+              let take = document.take(id: clip.takeID) else { return }
         let file = take.microphoneFile ?? take.systemAudioFile ?? take.screenFile
-        waveform = WaveformSampler.peaks(url: projectURL.appendingPathComponent(file))
+        let url = projectURL.appendingPathComponent(file)
+        waveformTask = Task { [weak self] in
+            let peaks = await WaveformSampler.peaks(url: url)
+            guard !Task.isCancelled else { return }
+            self?.waveform = peaks
+        }
     }
 
     func shortenPauses() {
@@ -1177,6 +1256,7 @@ final class AppModel {
 
     func openRecent(_ url: URL) {
         guard !busy else { return }
+        returnToWindow()
         do {
             document = try ProjectPackage.read(from: url)
             stopPlayback()
@@ -1209,11 +1289,16 @@ final class AppModel {
         recentProjects.removeAll { $0 == url }
         recentProjects.insert(url, at: 0)
         if recentProjects.count > 8 { recentProjects = Array(recentProjects.prefix(8)) }
+        recentTitles = recentTitles.filter { path, _ in recentProjects.contains { $0.path == path } }
+        let title = document.name.trimmingCharacters(in: .whitespacesAndNewlines)
+        recentTitles[url.path] = title.isEmpty ? nil : title
         guard persistsPreferences else { return }
+        UserDefaults.standard.set(recentTitles, forKey: "pelora.recentTitles")
         UserDefaults.standard.set(recentProjects.map(\.path), forKey: "pelora.recent")
     }
 
     private func loadRecents() {
+        recentTitles = UserDefaults.standard.dictionary(forKey: "pelora.recentTitles") as? [String: String] ?? [:]
         let paths = UserDefaults.standard.stringArray(forKey: "pelora.recent") ?? []
         recentProjects = paths.map { URL(fileURLWithPath: $0) }.filter { FileManager.default.fileExists(atPath: $0.path) }
     }
@@ -1381,10 +1466,7 @@ final class AppModel {
     }
 
     private func recoverInterruptedTakes() {
-        let movies = FileManager.default.urls(for: .moviesDirectory, in: .userDomainMask).first
-            ?? FileManager.default.homeDirectoryForCurrentUser
-        let root = movies.appendingPathComponent("Pelora", isDirectory: true)
-        guard let films = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil) else { return }
+        guard let films = try? FileManager.default.contentsOfDirectory(at: projectsFolder, includingPropertiesForKeys: nil) else { return }
         for film in films where film.pathExtension == "pelora" {
             guard InterruptedTake.unfinishedMovie(in: film) != nil else { continue }
             recoveredTakeMessage = "An interrupted take is in \(film.lastPathComponent). Open that film to keep the picture."
@@ -1413,6 +1495,7 @@ final class AppModel {
             let duration = (try? await asset.load(.duration).seconds) ?? 0.2
             let track = try? await asset.loadTracks(withMediaType: .video).first
             let size = (try? await track?.load(.naturalSize)) ?? CGSize(width: 1280, height: 720)
+            guard self.projectURL == projectURL, !busy else { return }
             var cursor = CursorTrack()
             if let data = try? Data(contentsOf: folder.appendingPathComponent("cursor.json")),
                let decoded = try? JSONDecoder().decode(CursorTrack.self, from: data) {

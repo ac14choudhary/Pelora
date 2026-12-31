@@ -140,6 +140,7 @@ struct PeloraHarness {
         extras.append(["feature": "New film renders the Full HD size shown in the editor",
                        "ok": size == CGSize(width: 1920, height: 1080) &&
                              fresh.export.sizeLabel(fresh.export.longEdge, aspect: fresh.style.aspect) == "1920 × 1080"])
+        extras.append(contentsOf: try await dashboardChecks(root: root, movie: screenURL, mp4: defaultFile, audioOnly: micURL))
         extras.append(contentsOf: try await backgroundChecks(document: reloaded, project: project, root: root))
         extras.append(contentsOf: await previewChecks(document: reloaded, project: project))
         extras.append(contentsOf: await cameraPreviewChecks())
@@ -151,6 +152,85 @@ struct PeloraHarness {
             "failed": failed,
             "exports": results
         ]
+    }
+
+    @MainActor
+    static func dashboardChecks(root: URL, movie: URL, mp4: URL, audioOnly: URL) async throws -> [[String: Any]] {
+        let files = FileManager.default
+        let library = root.appendingPathComponent("Imports-\(UUID().uuidString)", isDirectory: true)
+        try files.createDirectory(at: library, withIntermediateDirectories: true)
+        let model = AppModel(persistsPreferences: false, projectsFolder: library)
+        var results: [[String: Any]] = []
+        func check(_ name: String, _ pass: Bool) {
+            results.append(["feature": name, "ok": pass])
+        }
+
+        check("Launch opens the dashboard", model.workspace == .dashboard && !model.busy && model.projectURL == nil)
+        model.presentRecorder()
+        let recorder = model.workspace == .recorder
+        model.presentDashboard()
+        check("Recording setup returns to the dashboard without a take", recorder && model.workspace == .dashboard &&
+              !model.isRecording && model.projectURL == nil)
+        model.isExporting = true
+        await model.importVideos([movie])
+        model.isExporting = false
+        await model.importVideos([])
+        check("Import ignores busy and empty requests", model.projectURL == nil && model.document.takes.isEmpty && model.lastError == nil)
+
+        await model.importVideos([movie, audioOnly])
+        let leftovers = try files.contentsOfDirectory(atPath: library.path)
+        check("A mixed invalid import leaves no empty film", model.workspace == .dashboard && model.lastError != nil &&
+              !model.busy && model.projectURL == nil && model.recentProjects.isEmpty && leftovers.isEmpty)
+
+        await model.importVideos([movie])
+        guard let project = model.projectURL, let take = model.document.takes.first else {
+            throw HarnessError(model.lastError ?? "Dashboard import did not create a film")
+        }
+        let first = try ProjectPackage.read(from: project)
+        let copy = project.appendingPathComponent(take.screenFile)
+        check("Direct import creates an editable Full HD film with its own media", model.workspace == .editor &&
+              !model.busy && model.lastError == nil && model.selectedClipIndex == 0 && first.takes == [take] &&
+              first.style.aspect == .wide && first.export.longEdge == 1920 && take.pixelWidth == 640 && take.pixelHeight == 360 &&
+              copy != movie && files.contentsEqual(atPath: copy.path, andPath: movie.path))
+        guard let sound = try await ExportService.previewSoundtrack(document: first, projectDirectory: project) else {
+            throw HarnessError("Imported movie lost its audio")
+        }
+        let levels = try await tones(sound.composition, mix: sound.mix)
+        check("Editor plays the imported movie’s embedded audio", levels.mac > 0.02)
+
+        await model.importVideos([mp4, audioOnly])
+        let saved = try ProjectPackage.read(from: project)
+        let folders = try files.contentsOfDirectory(atPath: project.appendingPathComponent("takes").path)
+        check("Failed append preserves the film, manifest and media", model.lastError != nil && !model.busy &&
+              model.document == first && saved == first && folders.count == 1 && files.fileExists(atPath: copy.path))
+
+        await model.importVideos([mp4, movie])
+        let takes = model.document.takes
+        check("Editor appends videos in order and selects the first addition", model.lastError == nil &&
+              model.projectURL == project && takes.map(\.name) == [take.name, mp4.deletingPathExtension().lastPathComponent, take.name] &&
+              model.document.timeline.clips.map(\.takeID) == takes.map(\.id) && model.selectedClipIndex == 1 &&
+              model.playhead == first.timeline.outputDuration && takes[1].screenFile.hasSuffix(".mp4"))
+
+        model.document.name = "Edited import"
+        model.presentDashboard()
+        check("Returning to the dashboard clears the editor and keeps the recent film", model.workspace == .dashboard &&
+              model.projectURL == nil && model.document.takes.isEmpty && !model.canUndo && model.recentProjects == [project])
+        model.openRecent(project)
+        check("Opening the recent film restores edits and all clips", model.workspace == .editor &&
+              model.document.name == "Edited import" && model.document.takes == takes && model.selectedClipIndex == 1 &&
+              model.filmTitle(for: project) == "Edited import")
+        model.presentDashboard()
+        await model.importVideos([mp4])
+        check("A second import from the dashboard starts a separate film", model.workspace == .editor &&
+              model.projectURL != project && model.document.takes.count == 1 && model.recentProjects.count == 2)
+        // A regular file in place of the package prevents writing its manifest.
+        let blocked = library.appendingPathComponent("blocked")
+        try Data().write(to: blocked)
+        model.projectURL = blocked
+        model.presentDashboard()
+        check("Home preserves the editor on a save failure", model.workspace == .editor &&
+              model.lastError != nil && model.document.takes.count == 1)
+        return results
     }
 
     static func backgroundChecks(document: ProjectDocument, project: URL, root: URL) async throws -> [[String: Any]] {

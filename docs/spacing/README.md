@@ -192,3 +192,20 @@ The left sidebar and right toolbar share a 52 pt header. The clip list uses 12 p
 The inspector uses 16 pt side insets. At the compact width, dropping the nested card padding keeps the full 240 pt control width even though the panel is 16 pt narrower. Eight 32 pt high icons occupy a single row. The 44 pt disclosures use 14 pt semibold text. Controls are 12 pt apart with 16 pt below each group. A slider label takes 15 pt, followed by a 4 pt gap and a 24 pt target. That shorter gap keeps the label and value visually attached to their own slider.
 
 The checks covered all eight tabs, both sidebar toggles, seeking with tracks hidden, clip ordering, undo and redo, trimming, playback, zoom selection, background presets and the optional caption and layout lanes. The capture used synthetic video, muted playback and simulated input levels.
+
+## v13 · Dashboard and direct video import
+
+Ayush said recording worked, but opening Pelora felt like the only way into the editor was through a new recording. Import was hard to find in the setup header. The dashboard now puts import first and keeps both recording and saved films one click away. The new launch screen still needs Ayush’s review for discoverability.
+
+[Previous setup](voice-v11.png) · [Dashboard with recent films](dashboard-v13.png) · [Compact import error](dashboard-compact-v13.png) · [Editor Home button](home-v13.png) · [Return from recording setup](dashboard-return-v13.png)
+
+| SwiftUI content size | Side inset | Usable width | Import target | Recent list height |
+| --- | ---: | ---: | ---: | ---: |
+| 760 × 580 | 32 | 696 | 696 × 200 | 212 |
+| 580 × 480 with error | 32 | 516 | 516 × 200 | 56 |
+
+All figures are macOS points from native content views rendered at 2×. The guides measure layout boxes. Text ink is smaller than the line height. The 30 pt serif wordmark and the two 36 pt actions share a 40 pt header. The 20 pt gaps separate the header, import area and recent films. Within the import target, 12 pt gaps connect the artwork to the 36 pt button and its 13 pt helper on a 16 pt line.
+
+Each 48 pt recent row has 12 pt inner padding on both sides, leaving 672 pt at the default width. A 14 pt title on a 17 pt line shares the row with a 12 pt modification date on a 15 pt line. The list scrolls separately, so the 36 pt error plus a 20 pt gap still leaves one full row at minimum size.
+
+The editor retains its 52 pt toolbar and 12 pt inset. The 36 pt Home button sits 4 pt from the Clips control. Recording setup keeps its 24 pt inset. These examples use synthetic films, simulated permission states and no device input. The offscreen click checks covered import, append, save, reopening a recent film and navigating both ways through recording setup. They substituted a synthetic selection for the system file picker.

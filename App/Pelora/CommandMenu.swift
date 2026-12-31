@@ -5,8 +5,16 @@ struct CommandMenuSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     private var actions: [(String, () -> Void)] {
-        [
-            ("Record Screen", { model.presentRecorder() }),
+        var actions: [(String, () -> Void)] = [
+            ("Import video", { model.importVideo() }),
+            ("Open film", { model.openProject() }),
+            ("Record screen", { model.presentRecorder() })
+        ]
+        if model.workspace != .dashboard {
+            actions.append((model.dashboardAction, { model.presentDashboard() }))
+        }
+        guard model.workspace == .editor else { return actions }
+        return actions + [
             ("Play or pause", { model.togglePlayback() }),
             ("Split at the playhead", { model.splitAtPlayhead() }),
             ("Add a zoom", { model.addManualZoom() }),
@@ -37,14 +45,19 @@ struct CommandMenuSheet: View {
                     .font(PeloraTheme.label)
                     .foregroundStyle(PeloraTheme.mute)
             }
-            ForEach(shown, id: \.0) { action in
-                Button(action.0) {
-                    action.1()
-                    dismiss()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(shown, id: \.0) { action in
+                        Button(action.0) {
+                            dismiss()
+                            Task { @MainActor in action.1() }
+                        }
+                        .buttonStyle(PeloraButtonStyle(kind: .quiet))
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                    }
                 }
-                .buttonStyle(PeloraButtonStyle(kind: .quiet))
-                .frame(maxWidth: .infinity, alignment: .leading)
             }
+            .frame(height: model.usesLauncher ? 172 : 320)
             HStack {
                 Spacer()
                 Button("Close") { dismiss() }

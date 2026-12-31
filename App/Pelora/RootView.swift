@@ -3,9 +3,10 @@ import PeloraCore
 
 struct RootView: View {
     @Bindable var model: AppModel
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Group {
+        ZStack {
             if model.isRecording {
                 VStack(spacing: 16) {
                     Text(model.isPaused ? "Paused" : "Recording").font(PeloraTheme.title)
@@ -23,13 +24,25 @@ struct RootView: View {
                     .buttonStyle(PeloraButtonStyle(size: .icon))
                     .disabled(model.isStopping)
                 }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if model.usesLauncher {
+            } else if model.workspace == .dashboard {
+                DashboardView(model: model)
+            } else if model.workspace == .recorder {
                 RecordSheet(model: model)
             } else {
                 editor.background(PlaybackKeys(model: model))
             }
         }
+        .disabled(model.isImporting)
+        .overlay {
+            if model.isImporting {
+                ZStack {
+                    PeloraTheme.paper.opacity(0.86)
+                    ProgressView("Importing video…").controlSize(.regular)
+                }
+            }
+        }
         .background(PeloraTheme.paper)
+        .onAppear { model.reopenWindow = { [openWindow] in openWindow(id: "pelora-main") } }
         .sheet(isPresented: $model.showExporter) { ExportSheet(model: model) }
         .sheet(isPresented: $model.showCommandMenu) { CommandMenuSheet(model: model) }
         .sheet(isPresented: $model.showShortcutList) { ShortcutListSheet() }
@@ -67,6 +80,9 @@ struct RootView: View {
 
     private var header: some View {
         HStack(spacing: 4) {
+            Button(model.dashboardAction, systemImage: "house") { model.presentDashboard() }
+                .disabled(model.busy)
+                .kitTooltip("Save film and return to dashboard (⇧⌘D)")
             Button("Clips", systemImage: "sidebar.left") { model.showsClips.toggle() }
                 .kitTooltip(model.showsClips ? "Hide clips" : "Show clips")
                 .accessibilityValue(model.showsClips ? "Visible" : "Hidden")
@@ -197,7 +213,7 @@ private final class KeyCatcher: NSView {
         super.viewDidMoveToWindow()
         if monitor == nil {
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
-                guard let self, let model = self.model else { return event }
+                guard let self, let model = self.model, !model.busy, model.workspace == .editor else { return event }
                 if NSApp.keyWindow?.firstResponder is NSTextView { return event }
                 guard event.modifierFlags.intersection(.deviceIndependentFlagsMask).isEmpty else { return event }
                 switch event.charactersIgnoringModifiers {

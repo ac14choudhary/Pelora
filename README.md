@@ -1,8 +1,19 @@
 # Pelora
 
-Pelora is a native macOS app for recording a screen and finishing the film afterwards. With Accessibility access it saves cursor motion and clicks separately, then draws the pointer and zooms during preview and export. Without that access the system pointer is part of the video. Several takes can live in one film.
+Pelora is a native macOS app for editing existing videos and recording your screen. With Accessibility access it saves cursor motion and clicks separately, then draws the pointer and zooms during preview and export. Without that access the system pointer is part of the video. Several takes can live in one film.
 
 The interface, name, and artwork are original. Pelora runs on macOS 14 or later and is written in Swift and SwiftUI.
+
+## Start from the dashboard
+
+Launch Pelora and click [**Import video**](docs/spacing/dashboard-v13.png) or drop one or more movies from Finder onto the dashboard. A new film opens in the editor with one clip per file. You can also press **⇧⌘I**. Importing requires no screen, microphone or camera access.
+
+Pelora copies the videos into the film package so you can move the originals later. It keeps the embedded audio and uses the first filename as the film title. If any file fails validation, the entire batch is skipped. Use a playable movie such as a MOV or MP4. Imported movies have no separate pointer track, so use manual zooms to draw attention to a particular area.
+
+- **Open film** (⌘O) opens an existing `.pelora` project. Click a recent film to resume editing or right-click it to show it in Finder.
+- **Record screen** (⌘N) opens recording setup. Press Escape to return to [the dashboard](docs/spacing/dashboard-return-v13.png) or to the film you were editing.
+- **Add Video to Film** (⇧⌘I) in the editor appends clips to the current timeline. The film stack at the bottom of Clips does the same thing.
+- To start a different film, click [the house at the top left](docs/spacing/home-v13.png) or press **⇧⌘D**. Pelora saves the current film before returning to the dashboard. If saving fails, it keeps the editor open. You can also reach the dashboard from the File menu or the Pelora menu bar icon.
 
 ## What you can do
 
@@ -130,7 +141,7 @@ Accessibility is optional. Without it the pointer is embedded in the movie and e
 - `⌘E` opens export.
 - `J`, `K`, and `L` step back, stop, and play.
 
-The menu bar item can start, pause, finish, open, and export. The menu bar also has File, Edit, View, Take, Export, Window, and Help.
+The menu bar item opens the dashboard, imports videos, controls recording and offers film and export actions. The menu bar also has File, Edit, View, Take, Export, Window, and Help.
 
 ## How a film is put together
 

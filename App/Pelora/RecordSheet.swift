@@ -64,8 +64,9 @@ struct RecordSheet: View {
                 Text("Record Screen").font(PeloraTheme.title)
                 Spacer()
                 if model.document.takes.isEmpty {
-                    Button("Open film") { model.openProject() }
-                    Button("Import video") { model.importVideo() }
+                    Button("Dashboard", systemImage: "chevron.left") { model.presentDashboard() }
+                        .keyboardShortcut(.cancelAction)
+                        .kitTooltip("Return to the dashboard to import a video or open a film")
                 } else {
                     Button("Back to editor") { model.showRecorder = false }.keyboardShortcut(.cancelAction)
                 }

@@ -4,6 +4,7 @@ struct ShortcutListSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     private let rows: [(String, String)] = [
+        ("Show dashboard", "⇧⌘D"),
         ("Record Screen", "⌘N"),
         ("Open film", "⌘O"),
         ("Save film", "⌘S"),
@@ -28,22 +29,27 @@ struct ShortcutListSheet: View {
             Text("Pelora shortcuts")
                 .font(PeloraTheme.title)
                 .foregroundStyle(PeloraTheme.ink)
-            Text("These chords work in the editor. Recording chords also work while another app is in front.")
+            Text("Recording shortcuts also work while another app is in front.")
                 .font(PeloraTheme.label)
                 .foregroundStyle(PeloraTheme.mute)
                 .fixedSize(horizontal: false, vertical: true)
-            ForEach(rows, id: \.0) { row in
-                HStack {
-                    Text(row.0)
-                        .font(PeloraTheme.body)
-                        .foregroundStyle(PeloraTheme.ink)
-                    Spacer()
-                    Text(row.1)
-                        .font(PeloraTheme.mono)
-                        .foregroundStyle(PeloraTheme.mute)
+            ScrollView {
+                VStack(spacing: 10) {
+                    ForEach(rows, id: \.0) { row in
+                        HStack {
+                            Text(row.0)
+                                .font(PeloraTheme.body)
+                                .foregroundStyle(PeloraTheme.ink)
+                            Spacer()
+                            Text(row.1)
+                                .font(PeloraTheme.mono)
+                                .foregroundStyle(PeloraTheme.mute)
+                        }
+                        .accessibilityElement(children: .combine)
+                    }
                 }
-                .accessibilityElement(children: .combine)
             }
+            .frame(height: 310)
             HStack {
                 Spacer()
                 Button("Close") { dismiss() }

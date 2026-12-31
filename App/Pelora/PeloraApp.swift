@@ -6,57 +6,63 @@ struct PeloraApp: App {
     @State private var model = AppModel.shared
 
     var body: some Scene {
-        WindowGroup("Pelora") {
+        Window("Pelora", id: "pelora-main") {
             RootView(model: model)
                 .preferredColorScheme(.light)
-                .frame(minWidth: model.usesLauncher ? 556 : 980, minHeight: model.usesLauncher ? 510 : 640)
-                .background(WindowSizerView(model: model, compact: model.usesLauncher))
+                .frame(minWidth: model.workspace.minimum.width, minHeight: model.workspace.minimum.height)
+                .background(WindowSizerView(model: model, workspace: model.workspace))
                 .onAppear { model.bootstrap() }
                 .onOpenURL { url in
                     model.handleOpenURL(url)
                 }
         }
-        .defaultSize(width: 556, height: 600)
+        .defaultSize(width: 760, height: 580)
         .windowResizability(.contentMinSize)
         .commands {
             CommandGroup(replacing: .newItem) {
+                Button(model.dashboardAction) { model.presentDashboard() }
+                    .keyboardShortcut("d", modifiers: [.command, .shift])
+                    .disabled(model.busy)
                 Button("Record Screen…") { model.presentRecorder() }
-                    .keyboardShortcut("n")
+                    .keyboardShortcut("n").disabled(model.busy)
                 Button("Open Film…") { model.openProject() }
-                    .keyboardShortcut("o")
+                    .keyboardShortcut("o").disabled(model.busy)
                 Menu("Open Recent") {
                     if model.recentProjects.isEmpty {
                         Button("No recent films") {}
                             .disabled(true)
                     }
                     ForEach(model.recentProjects, id: \.self) { url in
-                        Button(url.deletingPathExtension().lastPathComponent) {
+                        Button(model.filmTitle(for: url)) {
                             model.openRecent(url)
                         }
                     }
                 }
-                Button("Import Video…") { model.importVideo() }
+                .disabled(model.busy)
+                Button(model.importAction) { model.importVideo() }
                     .keyboardShortcut("i", modifiers: [.command, .shift])
+                    .disabled(model.busy)
                 Divider()
                 Button("Save Film") { model.saveFromMenu() }
-                    .keyboardShortcut("s")
+                    .keyboardShortcut("s").disabled(model.usesLauncher || model.busy)
             }
             CommandGroup(replacing: .undoRedo) {
-                Button("Undo") { model.undo() }.disabled(!model.canUndo)
+                Button("Undo") { model.undo() }.disabled(model.usesLauncher || !model.canUndo)
                     .keyboardShortcut("z")
-                Button("Redo") { model.redo() }.disabled(!model.canRedo)
+                Button("Redo") { model.redo() }.disabled(model.usesLauncher || !model.canRedo)
                     .keyboardShortcut("z", modifiers: [.command, .shift])
             }
             CommandGroup(after: .pasteboard) {
                 Button("Copy This Frame") { model.copyCurrentFrame() }
                     .keyboardShortcut("c", modifiers: [.command, .shift])
+                    .disabled(model.usesLauncher || model.busy || model.document.timeline.clips.isEmpty)
             }
             CommandGroup(after: .sidebar) {
                 Button(model.isPlaying ? "Pause" : "Play") { model.togglePlayback() }
                     .keyboardShortcut(.space, modifiers: [])
-                    .disabled(model.usesLauncher || model.document.timeline.clips.isEmpty)
+                    .disabled(model.usesLauncher || model.busy || model.document.timeline.clips.isEmpty)
                 Button("Find a Command…") { model.showCommandMenu = true }
-                    .keyboardShortcut("k")
+                    .keyboardShortcut("k").disabled(model.busy)
                 Button("Speaker Notes") {
                     model.showNotes = true
                     SpeakerNotesPanel.shared.show(model: model)
@@ -65,7 +71,7 @@ struct PeloraApp: App {
                     .keyboardShortcut("/", modifiers: [.command])
             }
             CommandMenu("Take") {
-                Button("Record Screen…") { model.presentRecorder() }
+                Button("Record Screen…") { model.presentRecorder() }.disabled(model.busy)
                 Button(model.isPaused ? "Resume Take" : "Pause Take") { model.togglePause() }
                     .disabled(!model.isRecording)
                 Button("Finish Take") {
@@ -75,10 +81,10 @@ struct PeloraApp: App {
                 Button("Flag This Moment") { model.flagMoment() }
                     .disabled(!model.isRecording)
                 Divider()
-                Button("Split at Playhead") { model.splitAtPlayhead() }.disabled(!model.canSplit)
+                Button("Split at Playhead") { model.splitAtPlayhead() }.disabled(model.usesLauncher || !model.canSplit)
                     .keyboardShortcut("b")
-                Button("Add a Zoom") { model.addManualZoom() }.disabled(!model.canAddZoom)
-                Button("Add a Cover") { model.addManualMask() }
+                Button("Add a Zoom") { model.addManualZoom() }.disabled(model.usesLauncher || !model.canAddZoom)
+                Button("Add a Cover") { model.addManualMask() }.disabled(model.usesLauncher || model.busy)
             }
             CommandMenu("Export") {
                 Button("Export Film…") { model.showExporter = true }
@@ -96,6 +102,13 @@ struct PeloraApp: App {
         }
 
         MenuBarExtra("Pelora", systemImage: model.isRecording ? "record.circle.fill" : "record.circle") {
+            if !model.isRecording {
+                Button(model.dashboardAction) { model.presentDashboard() }.disabled(model.busy)
+                Button(model.importAction) {
+                    model.importVideo()
+                }.disabled(model.busy)
+                Divider()
+            }
             Button(model.isRecording ? "Finish Take" : "Record Screen…") {
                 if model.isRecording {
                     Task { await model.finishRecording() }
@@ -103,6 +116,7 @@ struct PeloraApp: App {
                     model.presentRecorder()
                 }
             }
+            .disabled(model.busy && !model.isRecording || model.isStopping)
             Button(model.isPaused ? "Resume" : "Pause") {
                 model.togglePause()
             }
@@ -119,44 +133,62 @@ struct PeloraApp: App {
                 }
             }
             Divider()
-            Button("Open Film…") { model.openProject() }
+            Button("Open Film…") { model.openProject() }.disabled(model.busy)
             Button("Export…") { model.showExporter = true }
                 .disabled(model.usesLauncher || model.busy || model.document.timeline.clips.isEmpty)
         }
     }
 }
 
+private extension AppModel.Workspace {
+    var minimum: CGSize {
+        switch self {
+        case .dashboard: CGSize(width: 580, height: 480)
+        case .recorder: CGSize(width: 556, height: 510)
+        case .editor: CGSize(width: 980, height: 640)
+        }
+    }
+
+    var preferred: CGSize {
+        switch self {
+        case .dashboard: CGSize(width: 760, height: 580)
+        case .recorder: CGSize(width: 556, height: 600)
+        case .editor: CGSize(width: 1260, height: 760)
+        }
+    }
+}
+
 private struct WindowSizerView: NSViewRepresentable {
     let model: AppModel
-    let compact: Bool
+    let workspace: AppModel.Workspace
 
     func makeNSView(context: Context) -> Host { Host() }
     func updateNSView(_ view: Host, context: Context) {
         view.model = model
-        view.compact = compact
+        view.workspace = workspace
         DispatchQueue.main.async { view.resizeIfNeeded() }
     }
 
     final class Host: NSView {
         weak var model: AppModel?
-        var compact = true
-        var previous: Bool?
+        var workspace: AppModel.Workspace = .dashboard
+        var previous: AppModel.Workspace?
         var editorFrame: NSRect?
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             resizeIfNeeded()
         }
         func resizeIfNeeded() {
-            guard let window, previous != compact, let screen = window.screen ?? NSScreen.main else { return }
+            guard let window, previous != workspace, let screen = window.screen ?? NSScreen.main else { return }
             model?.mainWindow = window
-            if previous == false { editorFrame = window.frame }
-            previous = compact
+            if previous == .editor { editorFrame = window.frame }
+            previous = workspace
             guard !window.styleMask.contains(.fullScreen) else { return }
             let visible = screen.visibleFrame.insetBy(dx: 8, dy: 8)
-            let size = compact ? CGSize(width: 556, height: 600) : CGSize(width: 1260, height: 760)
+            let size = workspace.preferred
             var frame = window.frameRect(forContentRect: CGRect(origin: .zero, size: size))
             frame.origin = CGPoint(x: visible.midX - frame.width / 2, y: visible.midY - frame.height / 2)
-            if !compact, let editorFrame { frame = editorFrame }
+            if workspace == .editor, let editorFrame { frame = editorFrame }
             frame.size.width = min(frame.width, visible.width)
             frame.size.height = min(frame.height, visible.height)
             frame.origin.x = min(max(frame.minX, visible.minX), visible.maxX - frame.width)
